@@ -155,6 +155,9 @@ func closeBody(r *message.Request) {
 // needs a new one: the server may close an idle connection just as we use it, and
 // then a request that is safe to repeat gets a second try.
 func (t *Transport) sendIdle(ctx context.Context, to route, r *message.Request) (res *message.Response, sent bool, err error) {
+	if len(r.Problems) > 0 {
+		return nil, false, nil // it could spoil the connection for others
+	}
 	if usesHTTP2(to, r) {
 		if cc := t.reserveHTTP2(to); cc != nil {
 			res, err := sendHTTP2(ctx, cc, r)
@@ -162,9 +165,6 @@ func (t *Transport) sendIdle(ctx context.Context, to route, r *message.Request) 
 				return res, true, err
 			}
 		}
-	}
-	if len(r.Problems) > 0 {
-		return nil, false, nil // it could spoil the connection for others
 	}
 	if u := t.take(to, clientConn(ctx)); u != nil {
 		before := u.read.Load()
@@ -194,7 +194,11 @@ func (t *Transport) sendNew(ctx context.Context, to route, r *message.Request) (
 			return nil, err
 		}
 		cc.Reserve() // before others can take all the room
-		t.addHTTP2(to, cc)
+		if len(r.Problems) > 0 {
+			closeAfterUse(cc)
+		} else {
+			t.addHTTP2(to, cc)
+		}
 		return sendHTTP2(ctx, cc, r)
 	}
 	u := t.newUpstream(to, conn)

@@ -15,9 +15,9 @@ import (
 type Exchange struct {
 	ID   uint64 // unique within one Proxy
 	Conn *Conn  // the client connection that the request arrived on
-	// Request is what the client asked for. If a request hook has wrapped its Body,
-	// later hooks must not use its Trailer before the end of that Body: the server
-	// may answer while the request is still being sent.
+	// Request is what the client asked for. After the request hooks, a copy is sent
+	// to the server, so later changes have no effect. The server may answer before
+	// the client has sent the whole request: the Trailer is complete in OnComplete.
 	Request *message.Request
 	// Response is nil until it arrives. A request hook can set it to answer the
 	// client without contacting the server.
@@ -58,7 +58,7 @@ type exchange struct {
 	receivedBody io.ReadCloser         // of the request, or nil
 	bodyRead     chan struct{}         // closed when that was fully read
 	trailerTo    func(*message.Header) // changes where its trailer goes
-	sent         *message.Request      // the copy that the transport got, or nil
+	sent         *message.Request      // the copy that the transport got, until noteBody
 }
 
 // noteBody tells the hooks what the end of the request body has shown. The
@@ -155,7 +155,7 @@ func (x *exchange) requestHooks() error {
 func (x *exchange) roundTrip() (err error) {
 	x.forwarded = true
 	req := x.Request
-	if req.Body != nil && req.Body == x.receivedBody {
+	if req.Body != nil {
 		sent := *req
 		sent.Trailer = req.Trailer.Clone()
 		x.trailerTo(&sent.Trailer)

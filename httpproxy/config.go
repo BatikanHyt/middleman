@@ -26,7 +26,8 @@ type Config struct {
 
 	// AllowProblems lets messages with these problems through, for HTTP/1 byte
 	// for byte, and lists what is wrong in Message.Problems. Connections that
-	// carried one are not used again. With any other problem, a request gets 400
+	// carried one are not used again, except HTTP/2 ones of clients, where the end
+	// of a request is never in doubt. With any other problem, a request gets 400
 	// and a response becomes 502. That includes length headers that a hook made
 	// wrong. For security testing, use message.AllProblems. A Transport of your own
 	// has its own setting, which decides about responses.

@@ -175,7 +175,8 @@ func TestRequestTrailer(t *testing.T) {
 // A server may answer while the request is still being sent. The request that
 // hooks see must not change during a hook.
 func TestTrailerDuringHook(t *testing.T) {
-	for _, http2 := range []bool{false, true} {
+	for _, tt := range []struct{ http2, readStart bool }{{false, false}, {true, false}, {false, true}} {
+		http2 := tt.http2
 		got := make(chan string, 1)
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			control := http.NewResponseController(w)
@@ -191,10 +192,16 @@ func TestTrailerDuringHook(t *testing.T) {
 		seen := make(chan string, 2)
 		authority := newCA(t)
 		p := New(Config{CA: authority, Transport: trusting(server)})
+		p.OnRequest(func(ex *Exchange) error {
+			if tt.readStart {
+				ex.Request.ReadBody(1) // too little, so it puts another reader in Body
+			}
+			return nil
+		})
 		p.OnResponse(func(ex *Exchange) error {
 			upload.Close()
 			if sum := <-got; sum != "42" {
-				t.Errorf("http2 %v: the server got trailer %q", http2, sum)
+				t.Errorf("%+v: the server got trailer %q", tt, sum)
 			}
 			seen <- ex.Request.Trailer.Get("Sum")
 			return nil
@@ -204,6 +211,7 @@ func TestTrailerDuringHook(t *testing.T) {
 		trust(client, authority.Certificate(), http2)
 		req, _ := http.NewRequest("POST", server.URL, body)
 		req.Trailer = http.Header{"Sum": {"42"}}
+		go io.WriteString(upload, "body")
 		res, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -211,7 +219,7 @@ func TestTrailerDuringHook(t *testing.T) {
 		io.Copy(io.Discard, res.Body)
 		res.Body.Close()
 		if during, after := <-seen, <-seen; during != "" || after != "42" {
-			t.Errorf("http2 %v: trailer %q during the hook, %q at the end", http2, during, after)
+			t.Errorf("%+v: trailer %q during the hook, %q at the end", tt, during, after)
 		}
 	}
 }
@@ -241,6 +249,86 @@ func TestCloseAfterRead(t *testing.T) {
 	res.Body.Close()
 	if reading := <-closed; reading {
 		t.Error("the body was closed during a read")
+	}
+}
+
+// net/http waits until nothing reads the request body any more. If the client
+// pauses its upload, an error must still reach it.
+func TestErrorDuringUpload(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body.Read(make([]byte, 1))
+		if r.URL.Path == "/reset" {
+			panic(http.ErrAbortHandler)
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	authority := newCA(t)
+	p := New(Config{CA: authority, Transport: trusting(server), Logger: quiet().Logger})
+	p.OnResponse(func(*Exchange) error { return errors.New("refused") })
+	_, client := start(t, p)
+	trust(client, authority.Certificate(), true)
+	for _, path := range []string{"/reset", "/refused"} {
+		body, upload := io.Pipe()
+		defer upload.Close()
+		go io.WriteString(upload, "x")
+		res, err := client.Post(server.URL+path, "", body)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		res.Body.Close()
+		if res.StatusCode != 502 {
+			t.Errorf("%s: status %d", path, res.StatusCode)
+		}
+	}
+}
+
+// A server may pass a malformed request on over HTTP/1, and then all requests of
+// that connection could get wrong answers.
+func TestHTTP2ProblemsStayAlone(t *testing.T) {
+	closed := make(chan string, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.RemoteAddr)
+	}))
+	server.EnableHTTP2 = true
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- conn.RemoteAddr().String()
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	transport := trusting(server)
+	var conns []string
+	for _, problems := range [][]message.Problem{nil, {message.BadHost}, nil} {
+		r := &message.Request{Method: "GET", URL: target}
+		r.Proto, r.Problems = "HTTP/2.0", problems
+		res, err := transport.RoundTrip(t.Context(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := res.ReadBody(100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		conns = append(conns, string(conn))
+	}
+	if conns[0] != conns[2] || conns[0] == conns[1] {
+		t.Errorf("connections %q", conns)
+	}
+	select {
+	case conn := <-closed:
+		if conn != conns[1] {
+			t.Errorf("%s was closed, connections %q", conn, conns)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the connection stays open")
 	}
 }
 

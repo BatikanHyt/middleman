@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,6 +197,54 @@ func TestSlowUpload(t *testing.T) {
 		if string(got) != "xxxxx" || err != nil {
 			t.Errorf("http2 %v: got %q, %v", http2, got, err)
 		}
+	}
+}
+
+// finishedWriter reports a use after its handler has returned. net/http may then
+// use the writer for another request.
+type finishedWriter struct {
+	*httptest.ResponseRecorder
+	t        *testing.T
+	finished atomic.Bool
+}
+
+func (w *finishedWriter) SetReadDeadline(time.Time) error {
+	if w.finished.Load() {
+		w.t.Error("the writer is used after its handler")
+	}
+	return nil
+}
+
+// The server may answer while the client is still sending. Then the upload goes on
+// for a moment after the handler has returned.
+func TestUploadAfterHandler(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		t.Cleanup(func() { conn.Close() })
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+	}))
+	defer server.Close()
+	p := New(Config{})
+	defer p.Close()
+	conn, other := net.Pipe()
+	defer conn.Close()
+	defer other.Close()
+
+	body, upload := io.Pipe()
+	closed := make(chan struct{})
+	r := httptest.NewRequest("POST", server.URL, &closable{Reader: body, onClose: func() { close(closed) }})
+	r.ProtoMajor = 2
+	w := &finishedWriter{ResponseRecorder: httptest.NewRecorder(), t: t}
+	newClient(p, conn).handleHTTP2(w, r)
+	w.finished.Store(true)
+	upload.Close() // ends the read
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Error("the body stays open")
+	}
+	if w.Code != 200 {
+		t.Errorf("status %d", w.Code)
 	}
 }
 

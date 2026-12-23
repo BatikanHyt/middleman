@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/batikanhyt/middleman/message"
 )
@@ -30,6 +29,15 @@ func (t *Transport) newHTTP2(to route, conn net.Conn) (*http.ClientConn, error) 
 		return nil, err
 	}
 	return cc, nil
+}
+
+// closeAfterUse closes cc once its reserved request is done.
+func closeAfterUse(cc *http.ClientConn) {
+	cc.SetStateHook(func(cc *http.ClientConn) {
+		if cc.InFlight() == 0 {
+			cc.Close()
+		}
+	})
 }
 
 // addHTTP2 makes cc available for all requests until it ends.
@@ -85,10 +93,7 @@ func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*m
 	}
 	copyHeader(req.Header, &r.Header)
 	req.Header.Del("Trailer") // net/http sends it for req.Trailer
-	var body *sentBody
 	if r.Body != nil {
-		body = &sentBody{body: &watchedBody{r.Body, func() { setTrailer(req.Trailer, &r.Trailer) }}}
-		req.Body = body
 		req.ContentLength = -1
 		if n, err := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64); err == nil {
 			req.ContentLength = n
@@ -101,11 +106,12 @@ func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*m
 				req.Trailer[http.CanonicalHeaderKey(strings.TrimSpace(name))] = nil
 			}
 		}
+		req.Body = pipeBody(&watchedBody{r.Body, func() { setTrailer(req.Trailer, &r.Trailer) }}, req.ContentLength)
 	}
 	res, err := cc.RoundTrip(req.WithContext(ctx))
 	if err != nil {
-		if body != nil {
-			body.Close() // net/http does not do it if it finds the request invalid
+		if req.Body != nil {
+			req.Body.Close() // net/http does not do it if it finds the request invalid
 		}
 		return nil, err
 	}
@@ -122,52 +128,23 @@ func setTrailer(to http.Header, from *message.Header) {
 	}
 }
 
-// sentBody is a request body for net/http, which reads it in its own goroutine
-// and may close it during a read. The body can come from a hook, so this catches
-// its panics, and closes it once and only between reads.
-type sentBody struct {
-	body io.ReadCloser
-
-	mu                       sync.Mutex
-	reading, closing, closed bool
-}
-
-func (b *sentBody) Read(p []byte) (n int, err error) {
-	b.mu.Lock()
-	if b.closing {
-		b.mu.Unlock()
-		return 0, http.ErrBodyReadAfterClose
+// pipeBody returns a reader for net/http that gives the bytes of body. net/http
+// closes a request body while it reads it, and then waits for that read. Most
+// bodies cannot stand the first, and a client that pauses its upload would make
+// the second last. So body is read and closed in a goroutine of its own, which
+// also catches its panics.
+func pipeBody(body io.ReadCloser, length int64) *io.PipeReader {
+	size := int64(32 << 10)
+	if length >= 0 {
+		size = min(size, length+1)
 	}
-	b.reading = true
-	b.mu.Unlock()
-
-	err = catch(func() (err error) {
-		n, err = b.body.Read(p)
-		return err
-	})
-
-	b.mu.Lock()
-	b.reading = false
-	b.mu.Unlock()
-	b.closeIdle()
-	return n, err
-}
-
-func (b *sentBody) Close() error {
-	b.mu.Lock()
-	b.closing = true
-	b.mu.Unlock()
-	return b.closeIdle()
-}
-
-// closeIdle closes the body if that was asked for and nothing is reading it.
-func (b *sentBody) closeIdle() error {
-	b.mu.Lock()
-	ready := b.closing && !b.reading && !b.closed
-	b.closed = b.closed || ready
-	b.mu.Unlock()
-	if !ready {
-		return nil
-	}
-	return catch(b.body.Close)
+	r, w := io.Pipe()
+	go func() {
+		w.CloseWithError(catch(func() error {
+			_, err := io.CopyBuffer(w, body, make([]byte, size))
+			return err
+		}))
+		catch(body.Close)
+	}()
+	return r
 }

@@ -109,7 +109,9 @@ func (l *oneConn) Addr() net.Addr { return l.conn.LocalAddr() }
 
 func (c *client) handleHTTP2(w http.ResponseWriter, r *http.Request) {
 	if stall := c.proxy.config.StallTimeout; stall > 0 {
-		r.Body = &stallingBody{r.Body, http.NewResponseController(w), stall}
+		body := &stallingBody{ReadCloser: r.Body, control: http.NewResponseController(w), timeout: stall}
+		defer body.leave()
+		r.Body = body
 	}
 	req := fromHTTPRequest(r)
 	if r.ContentLength != 0 {
@@ -269,14 +271,33 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 // stallingBody limits how long each read waits for the client.
 type stallingBody struct {
 	io.ReadCloser
-	control *http.ResponseController
 	timeout time.Duration
+
+	mu      sync.Mutex
+	control *http.ResponseController // nil once the handler has returned
 }
 
 func (b *stallingBody) Read(p []byte) (int, error) {
-	b.control.SetReadDeadline(time.Now().Add(b.timeout))
-	defer b.control.SetReadDeadline(time.Time{}) // the reader may pause
+	b.setDeadline(time.Now().Add(b.timeout))
+	defer b.setDeadline(time.Time{}) // the reader may pause
 	return b.ReadCloser.Read(p)
+}
+
+func (b *stallingBody) setDeadline(deadline time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.control != nil {
+		b.control.SetReadDeadline(deadline)
+	}
+}
+
+// leave must run before the handler returns. The request may still be on its way
+// to the server then, but net/http uses the writer for others. It ends the body
+// itself.
+func (b *stallingBody) leave() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.control = nil
 }
 
 // addHeader adds the fields sorted by name, because net/http loses their order.
