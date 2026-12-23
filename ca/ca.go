@@ -97,6 +97,9 @@ func FromKeyPair(pair tls.Certificate) (*Authority, error) {
 // LoadOrCreate loads the authority stored in the two PEM files. If neither file
 // exists, it makes a new authority and writes them. The directories must exist.
 // Existing files are never overwritten.
+//
+// Only the current user can read a new key file. On Windows it gets the access
+// rights of its directory instead, so choose one that others cannot read.
 func LoadOrCreate(certFile, keyFile string) (*Authority, error) {
 	_, certErr := os.Stat(certFile)
 	_, keyErr := os.Stat(keyFile)
