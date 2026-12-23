@@ -1,7 +1,9 @@
 package httpproxy
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -123,6 +125,45 @@ func sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Request) (*message
 		return nil, err
 	}
 	return fromHTTPResponse(res), nil
+}
+
+// refusedUnseen reports whether the server has promised that it did not process a
+// request, so that even a POST can be sent again. Servers do so when they end a
+// connection that was used for a while. net/http only has texts for that case.
+func refusedUnseen(err error) bool {
+	const refusedStream = 7
+	if reset, ok := errors.AsType[streamError](err); ok {
+		return reset.Code == refusedStream
+	}
+	text := err.Error()
+	return text == "http2: Transport received Server's graceful shutdown GOAWAY" || text == "http2: client conn not usable"
+}
+
+// streamError has the fields that net/http asks for to fill in its own error.
+type streamError struct {
+	StreamID uint32
+	Code     uint32
+	Cause    error
+}
+
+func (streamError) Error() string { return "stream error" }
+
+// keepBody reads a small body into memory. The returned function puts it back
+// after it was sent, and reports whether it could.
+func keepBody(r *message.Request) (again func() bool) {
+	const limit = 64 << 10
+	if r.Body == nil {
+		return func() bool { return true }
+	}
+	length, err := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64)
+	if err != nil || length > limit || r.Header.Has("Expect") {
+		return func() bool { return false }
+	}
+	data, err := r.ReadBody(limit)
+	return func() bool {
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		return err == nil
+	}
 }
 
 // setTrailer fills in the announced names. net/http sends no others.

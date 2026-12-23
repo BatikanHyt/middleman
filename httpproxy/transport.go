@@ -50,6 +50,11 @@ type RoundTripper interface {
 // requests. HTTP/1 requests are sent with HTTP/1. HTTP/2 requests are sent with
 // HTTP/2 if the server supports it.
 //
+// It sends a request again if a reused connection turns out to be closed and the
+// method is GET, HEAD, OPTIONS or TRACE without a body. An HTTP/2 server can also
+// refuse a request unseen. Then it is sent again with any method, unless the body
+// has more than 64 KB or no Content-Length.
+//
 // The zero value is ready to use. Its fields must not change after the first
 // request.
 type Transport struct {
@@ -122,10 +127,19 @@ func (t *Transport) RoundTrip(ctx context.Context, r *message.Request) (*message
 		closeBody(r)
 		return nil, err
 	}
-	if res, sent, err := t.sendIdle(ctx, to, r); sent {
-		return res, err
+	again := func() bool { return false }
+	if usesHTTP2(to, r) {
+		again = keepBody(r)
 	}
-	return t.sendNew(ctx, to, r)
+	for try := 1; ; try++ {
+		res, sent, err := t.sendIdle(ctx, to, r)
+		if !sent {
+			res, err = t.sendNew(ctx, to, r)
+		}
+		if err == nil || try == 3 || ctx.Err() != nil || !refusedUnseen(err) || !again() {
+			return res, err
+		}
+	}
 }
 
 // check refuses a request that cannot be sent, before it costs a connection.

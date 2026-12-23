@@ -2,6 +2,8 @@ package httpproxy
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -515,5 +517,92 @@ func TestHTTP2AnswerWithoutBody(t *testing.T) {
 		if res.Body != http.NoBody || res.Header.Get("Grpc-Status") != "12" || res.Header["Content-Length"] != nil {
 			t.Errorf("%s: body %T, header %v", path, res.Body, res.Header)
 		}
+	}
+}
+
+// A server that ends a connection, or is busy, refuses new requests on it without
+// looking at them. The client must not notice, whatever the method is.
+func TestHTTP2RefusedRequest(t *testing.T) {
+	server := secure(t, true) // only for its certificate
+	for name, refusal := range map[string]string{
+		"GOAWAY":         "\x00\x00\x08\x07\x00\x00\x00\x00\x00" + "\x00\x00\x00\x01\x00\x00\x00\x00", // the last request was 1
+		"REFUSED_STREAM": "\x00\x00\x04\x03\x00\x00\x00\x00\x03" + "\x00\x00\x00\x07",
+	} {
+		for _, tt := range []struct {
+			body, length string
+			works        bool
+		}{
+			{"", "", true},
+			{"hi", "2", true},
+			{"hi", "", false}, // may be endless, so nobody has kept it
+		} {
+			listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: server.TLS.Certificates, NextProtos: []string{"h2"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					go refuseSecond(conn, refusal)
+				}
+			}()
+			target := &url.URL{Scheme: "https", Host: listener.Addr().String()}
+			transport := trusting(server)
+			first := &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+			if _, err := transport.RoundTrip(t.Context(), first); err != nil {
+				t.Fatal(err)
+			}
+			r := &message.Request{Method: "POST", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+			if tt.body != "" {
+				r.Body = io.NopCloser(strings.NewReader(tt.body))
+			}
+			if tt.length != "" {
+				r.Header.Set("Content-Length", tt.length)
+			}
+			res, err := transport.RoundTrip(t.Context(), r)
+			if (err == nil) != tt.works {
+				t.Errorf("%s, body %q, length %q: error %v", name, tt.body, tt.length, err)
+			}
+			if err == nil {
+				if got, _ := res.ReadBody(100); string(got) != tt.body {
+					t.Errorf("%s: the server got %q, want %q", name, got, tt.body)
+				}
+			}
+			transport.CloseIdleConnections()
+			listener.Close()
+		}
+	}
+}
+
+// refuseSecond is an HTTP/2 server that answers with the received body, but its
+// second request with refusal, if that is set.
+func refuseSecond(conn net.Conn, refusal string) {
+	defer conn.Close()
+	io.ReadFull(conn, make([]byte, len("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")))
+	io.WriteString(conn, "\x00\x00\x00\x04\x00\x00\x00\x00\x00") // SETTINGS
+	for {
+		var head [9]byte
+		if _, err := io.ReadFull(conn, head[:]); err != nil {
+			return
+		}
+		payload := make([]byte, binary.BigEndian.Uint32(head[:])>>8)
+		io.ReadFull(conn, payload)
+		kind, ends, stream := head[3], head[4]&1 != 0, head[5:]
+		if kind > 1 || !ends { // neither DATA nor HEADERS, or more follows
+			continue
+		}
+		if stream[3] == 3 && refusal != "" {
+			io.WriteString(conn, refusal)
+			refusal = ""
+			continue
+		}
+		if kind == 1 {
+			payload = nil
+		}
+		io.WriteString(conn, "\x00\x00\x01\x01\x04"+string(stream)+"\x88") // HEADERS with status 200
+		conn.Write(append([]byte{0, 0, byte(len(payload)), 0, 1}, append(stream, payload...)...))
 	}
 }
