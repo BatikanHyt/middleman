@@ -1,4 +1,4 @@
-package middleman
+package httpproxy
 
 import (
 	"crypto/sha256"
@@ -10,7 +10,7 @@ import (
 	"github.com/batikanhyt/middleman/message"
 )
 
-var errCredentials = errors.New("middleman: wrong or missing proxy credentials")
+var errCredentials = errors.New("httpproxy: wrong or missing proxy credentials")
 
 // BasicAuth returns a function for Config.Authenticate that accepts the given
 // users, as a map from name to password.

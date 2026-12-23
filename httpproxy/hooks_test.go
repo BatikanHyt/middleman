@@ -1,4 +1,4 @@
-package middleman
+package httpproxy
 
 import (
 	"log/slog"

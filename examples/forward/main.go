@@ -7,16 +7,16 @@ import (
 	"log"
 	"time"
 
-	"github.com/batikanhyt/middleman"
+	"github.com/batikanhyt/middleman/httpproxy"
 )
 
 func main() {
-	p := middleman.New(middleman.Config{})
-	p.OnRequest(func(ex *middleman.Exchange) error {
+	p := httpproxy.New(httpproxy.Config{})
+	p.OnRequest(func(ex *httpproxy.Exchange) error {
 		ex.Request.Header.Set("X-Proxied", "yes")
 		return nil
 	})
-	p.OnComplete(func(ex *middleman.Exchange) {
+	p.OnComplete(func(ex *httpproxy.Exchange) {
 		took := time.Since(ex.Started).Round(time.Millisecond)
 		log.Println(ex.ID, ex.Request.Method, ex.Request.URL, ex.Response.StatusCode, took)
 	})

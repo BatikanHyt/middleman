@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"os"
 
-	"github.com/batikanhyt/middleman"
+	"github.com/batikanhyt/middleman/httpproxy"
 )
 
 func main() {
@@ -20,10 +20,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	p := middleman.New(middleman.Config{
-		Reverse: &middleman.Reverse{Target: target, SetForwarded: true},
+	p := httpproxy.New(httpproxy.Config{
+		Reverse: &httpproxy.Reverse{Target: target, SetForwarded: true},
 	})
-	p.OnComplete(func(ex *middleman.Exchange) {
+	p.OnComplete(func(ex *httpproxy.Exchange) {
 		log.Println(ex.Conn.RemoteAddr, ex.Request.Method, ex.Request.URL, ex.Response.StatusCode)
 	})
 	log.Println("listening on 127.0.0.1:8080")

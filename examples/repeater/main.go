@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/batikanhyt/middleman"
+	"github.com/batikanhyt/middleman/httpproxy"
 )
 
 func main() {
@@ -38,7 +38,7 @@ func repeat(target, file string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	conn, err := new(middleman.Transport).SendRaw(ctx, u, request)
+	conn, err := new(httpproxy.Transport).SendRaw(ctx, u, request)
 	if err != nil {
 		return err
 	}

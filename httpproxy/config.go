@@ -1,4 +1,4 @@
-package middleman
+package httpproxy
 
 import (
 	"context"
@@ -75,10 +75,10 @@ func (c *Config) check() error {
 		return nil
 	}
 	if _, err := routeTo(context.Background(), c.Reverse.Target); err != nil {
-		return errors.New("middleman: Reverse.Target must be an http or https URL with a host")
+		return errors.New("httpproxy: Reverse.Target must be an http or https URL with a host")
 	}
 	if c.Authenticate != nil {
-		return errors.New("middleman: Authenticate only works with a forward proxy")
+		return errors.New("httpproxy: Authenticate only works with a forward proxy")
 	}
 	return nil
 }

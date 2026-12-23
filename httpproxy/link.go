@@ -1,4 +1,4 @@
-package middleman
+package httpproxy
 
 import (
 	"errors"
@@ -112,5 +112,5 @@ func closeWrite(w io.Writer) error {
 	if half, ok := w.(interface{ CloseWrite() error }); ok {
 		return half.CloseWrite()
 	}
-	return errors.New("middleman: connection cannot be half closed")
+	return errors.New("httpproxy: connection cannot be half closed")
 }

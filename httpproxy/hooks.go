@@ -1,4 +1,4 @@
-package middleman
+package httpproxy
 
 import (
 	"errors"
@@ -63,7 +63,7 @@ type panicError struct {
 	stack []byte
 }
 
-func (e *panicError) Error() string { return fmt.Sprintf("middleman: panic: %v", e.value) }
+func (e *panicError) Error() string { return fmt.Sprintf("httpproxy: panic: %v", e.value) }
 
 // catch runs code of the user. A panic becomes an error, so that a bug in a hook
 // fails one exchange and not the whole program.
@@ -85,7 +85,7 @@ func (p *Proxy) catch(f func() error) error {
 		if log == nil {
 			log = slog.Default()
 		}
-		log.Error("middleman: panic", "value", caught.value, "stack", string(caught.stack))
+		log.Error("httpproxy: panic", "value", caught.value, "stack", string(caught.stack))
 	}
 	return err
 }

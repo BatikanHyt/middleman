@@ -1,4 +1,4 @@
-package middleman
+package httpproxy
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 )
 
 // ErrClosed is returned by Serve after Shutdown or Close.
-var ErrClosed = errors.New("middleman: proxy closed")
+var ErrClosed = errors.New("httpproxy: proxy closed")
 
 // Proxy is an intercepting proxy. Add all hooks before calling Serve.
 //
@@ -203,7 +203,7 @@ func (p *Proxy) refuseSelf(conn net.Conn) error {
 	for listener := range p.listeners {
 		own, ok := listener.Addr().(*net.TCPAddr)
 		if ok && own.Port == remote.Port && (own.IP.IsUnspecified() || own.IP.Equal(remote.IP)) {
-			return errors.New("middleman: the request points at the proxy itself")
+			return errors.New("httpproxy: the request points at the proxy itself")
 		}
 	}
 	return nil

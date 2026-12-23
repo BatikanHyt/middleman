@@ -1,4 +1,4 @@
-package middleman_test
+package httpproxy_test
 
 import (
 	"fmt"
@@ -8,16 +8,16 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/batikanhyt/middleman"
+	"github.com/batikanhyt/middleman/httpproxy"
 	"github.com/batikanhyt/middleman/message"
 )
 
 // A hook that sets Response answers the request itself, so the server is never
 // contacted.
 func Example() {
-	p := middleman.New(middleman.Config{})
+	p := httpproxy.New(httpproxy.Config{})
 	defer p.Close()
-	p.OnRequest(func(ex *middleman.Exchange) error {
+	p.OnRequest(func(ex *httpproxy.Exchange) error {
 		if ex.Request.URL.Hostname() == "ads.example" {
 			ex.Response = message.NewResponse(403, "blocked")
 		}

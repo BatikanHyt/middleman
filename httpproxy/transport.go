@@ -1,4 +1,4 @@
-package middleman
+package httpproxy
 
 import (
 	"context"
@@ -187,13 +187,13 @@ func routeTo(ctx context.Context, u *url.URL) (route, error) {
 	var port string
 	switch {
 	case u == nil || u.Hostname() == "":
-		return route{}, errors.New("middleman: request URL has no host")
+		return route{}, errors.New("httpproxy: request URL has no host")
 	case u.Scheme == "http":
 		port = "80"
 	case u.Scheme == "https":
 		port = "443"
 	default:
-		return route{}, fmt.Errorf("middleman: unsupported URL scheme %q", u.Scheme)
+		return route{}, fmt.Errorf("httpproxy: unsupported URL scheme %q", u.Scheme)
 	}
 	if u.Port() != "" {
 		port = u.Port()
@@ -257,7 +257,7 @@ func (t *Transport) dial(ctx context.Context, to route, protocols []string) (net
 	defer cancel()
 	if err := secure.HandshakeContext(ctx); err != nil {
 		conn.Close()
-		return nil, "", fmt.Errorf("middleman: TLS with %s: %w", to.address, err)
+		return nil, "", fmt.Errorf("httpproxy: TLS with %s: %w", to.address, err)
 	}
 	return secure, secure.ConnectionState().NegotiatedProtocol, nil
 }
@@ -329,7 +329,7 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 		} else if endsSoon(written) && writeErr != nil {
 			err = writeErr
 		}
-		return nil, fmt.Errorf("middleman: no response from %s: %w", u.route, err)
+		return nil, fmt.Errorf("httpproxy: no response from %s: %w", u.route, err)
 	}
 	if res.StatusCode == 101 {
 		res.Body = &upgraded{u.reader.Rest(), u.link}

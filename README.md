@@ -30,20 +30,20 @@ package main
 import (
 	"log"
 
-	"github.com/batikanhyt/middleman"
+	"github.com/batikanhyt/middleman/httpproxy"
 	"github.com/batikanhyt/middleman/message"
 )
 
 func main() {
-	p := middleman.New(middleman.Config{})
+	p := httpproxy.New(httpproxy.Config{})
 
-	p.OnRequest(func(ex *middleman.Exchange) error {
+	p.OnRequest(func(ex *httpproxy.Exchange) error {
 		if ex.Request.URL.Hostname() == "ads.example" {
 			ex.Response = message.NewResponse(403, "blocked\n")
 		}
 		return nil
 	})
-	p.OnComplete(func(ex *middleman.Exchange) {
+	p.OnComplete(func(ex *httpproxy.Exchange) {
 		log.Println(ex.Request.Method, ex.Request.URL, ex.Response.StatusCode)
 	})
 
@@ -64,7 +64,7 @@ authority, err := ca.LoadOrCreate("ca.pem", "ca.key")
 if err != nil {
 	log.Fatal(err)
 }
-p := middleman.New(middleman.Config{CA: authority})
+p := httpproxy.New(httpproxy.Config{CA: authority})
 ```
 
 ```
@@ -133,7 +133,7 @@ block addresses, set `Transport.Dial`.
 
 | Package | For |
 | --- | --- |
-| [middleman](https://pkg.go.dev/github.com/batikanhyt/middleman) | the proxy, its hooks and the transport to servers |
+| [httpproxy](https://pkg.go.dev/github.com/batikanhyt/middleman/httpproxy) | the proxy, its hooks and the transport to servers |
 | [message](https://pkg.go.dev/github.com/batikanhyt/middleman/message) | requests, responses, headers and bodies |
 | [ca](https://pkg.go.dev/github.com/batikanhyt/middleman/ca) | the certificate authority for HTTPS |
 | [http1](https://pkg.go.dev/github.com/batikanhyt/middleman/http1) | reading and writing HTTP/1 without a proxy |

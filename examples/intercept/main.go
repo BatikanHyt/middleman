@@ -11,8 +11,8 @@ import (
 	"log"
 	"strings"
 
-	"github.com/batikanhyt/middleman"
 	"github.com/batikanhyt/middleman/ca"
+	"github.com/batikanhyt/middleman/httpproxy"
 	"github.com/batikanhyt/middleman/message"
 )
 
@@ -21,24 +21,24 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	p := middleman.New(middleman.Config{CA: authority})
+	p := httpproxy.New(httpproxy.Config{CA: authority})
 
 	// Leave these hosts alone.
-	p.OnTunnel(func(t *middleman.Tunnel) middleman.Action {
+	p.OnTunnel(func(t *httpproxy.Tunnel) httpproxy.Action {
 		if strings.HasSuffix(t.Host, ".bank.example:443") {
-			return middleman.PassThrough
+			return httpproxy.PassThrough
 		}
-		return middleman.Default
+		return httpproxy.Default
 	})
 	// Answer without contacting the server.
-	p.OnRequest(func(ex *middleman.Exchange) error {
+	p.OnRequest(func(ex *httpproxy.Exchange) error {
 		if ex.Request.URL.Hostname() == "ads.example" {
 			ex.Response = message.NewResponse(403, "blocked\n")
 		}
 		return nil
 	})
 	// Read and change a response.
-	p.OnResponse(func(ex *middleman.Exchange) error {
+	p.OnResponse(func(ex *httpproxy.Exchange) error {
 		if !strings.HasPrefix(ex.Response.Header.Get("Content-Type"), "text/html") {
 			return nil // other bodies stream through without being kept in memory
 		}
@@ -50,7 +50,7 @@ func main() {
 		ex.Response.SetBody([]byte(strings.ReplaceAll(string(page), "Example", "Intercepted")))
 		return nil
 	})
-	p.OnComplete(func(ex *middleman.Exchange) {
+	p.OnComplete(func(ex *httpproxy.Exchange) {
 		log.Println(ex.Request.Method, ex.Request.URL, ex.Response.StatusCode, ex.Err)
 	})
 	log.Println("listening on 127.0.0.1:8080")

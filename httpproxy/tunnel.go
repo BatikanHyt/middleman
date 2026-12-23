@@ -1,4 +1,4 @@
-package middleman
+package httpproxy
 
 import (
 	"bufio"
@@ -177,7 +177,7 @@ func (c *client) interceptTLS(t *Tunnel, inside *bufio.Reader) {
 		},
 	})
 	if err := conn.HandshakeContext(ctx); err != nil {
-		c.proxy.tunnelFailed(t, fmt.Errorf("middleman: TLS with the client: %w", err))
+		c.proxy.tunnelFailed(t, fmt.Errorf("httpproxy: TLS with the client: %w", err))
 		return
 	}
 	secure := &link{Conn: conn}
