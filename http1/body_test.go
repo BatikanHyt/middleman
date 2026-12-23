@@ -43,7 +43,7 @@ func TestRelayExact(t *testing.T) {
 	} {
 		var out strings.Builder
 		b := newBody(r, chunked, 0, new(message.Header), false)
-		err := b.relay(&out)
+		err := b.relay(&out, nil)
 		if rest, _ := io.ReadAll(r); err != nil || out.String() != chunkedHello || string(rest) != "NEXT" {
 			t.Errorf("got %q, %v, rest %q", out.String(), err, rest)
 		}
@@ -71,7 +71,7 @@ func TestRelayStopsOnWriteError(t *testing.T) {
 	client, server := io.Pipe()
 	client.Close()
 	b := newBody(bufio.NewReader(input), fixedLength, 1<<20, nil, false)
-	if err := b.relay(server); err != io.ErrClosedPipe {
+	if err := b.relay(server, nil); err != io.ErrClosedPipe {
 		t.Errorf("got %v", err)
 	}
 	if input.Len() < 1<<19 || b.done() {

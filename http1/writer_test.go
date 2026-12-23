@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,6 +41,36 @@ func TestWriteExact(t *testing.T) {
 		var out bytes.Buffer
 		if err := WriteResponse(&out, res, "GET"); err != nil || out.String() != response {
 			t.Errorf("got %q, %v, want %q", out.String(), err, response)
+		}
+	}
+}
+
+type writes []string
+
+func (w *writes) Write(p []byte) (int, error) {
+	*w = append(*w, string(p))
+	return len(p), nil
+}
+
+// Two writes for a short message cost a lot of speed, but a head must not wait
+// for a body that is still on its way.
+func TestWriteTogether(t *testing.T) {
+	const head, next = "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\n", "GET / HTTP/1.1\r\n"
+	for name, tt := range map[string]struct {
+		input io.Reader
+		want  writes
+	}{
+		"body is there": {strings.NewReader(head + "hello" + next), writes{head + "hello"}},
+		"part is there": {io.MultiReader(strings.NewReader(head+"he"), strings.NewReader("llo")), writes{head + "he", "llo"}},
+		"body is late":  {io.MultiReader(strings.NewReader(head), strings.NewReader("hello")), writes{head, "hello"}},
+	} {
+		req, err := NewReader(tt.input, Options{}).ReadRequest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got writes
+		if err := WriteRequest(&got, req, false); err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, tt.want)
 		}
 	}
 }

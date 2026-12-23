@@ -151,17 +151,28 @@ func (b *body) Read(p []byte) (int, error) {
 	return 0, io.EOF
 }
 
-// relay writes the original bytes of the body to w, including chunk framing.
-// Each piece is written as soon as it arrives.
-func (b *body) relay(w io.Writer) error {
+// relay writes head and then the original bytes of the body to w, including
+// chunk framing. Each piece is written as soon as it arrives.
+func (b *body) relay(w io.Writer, head []byte) error {
 	if b.closed {
 		return errBodyClosed
 	}
+	defer b.finish()
+	if b.r.Buffered() > 0 && b.err == nil && b.state != finished {
+		// One write for a short message is much faster than two.
+		b.start()
+		var piece []byte
+		piece, b.err = b.nextPiece()
+		head = append(head, piece...)
+	}
+	if _, err := w.Write(head); err != nil {
+		b.err = err
+		return err
+	}
+
 	buf := copyBuffers.Get().(*[copySize]byte)
 	defer copyBuffers.Put(buf)
 	b.start()
-	defer b.finish()
-
 	for b.err == nil && b.state != finished {
 		var piece []byte
 		var err error
