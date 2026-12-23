@@ -2,18 +2,19 @@ package httpproxy
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/url"
 
 	"github.com/batikanhyt/middleman/http1"
 	"github.com/batikanhyt/middleman/message"
 )
 
-// RawConn is a connection for bytes that need not be valid HTTP. Its Reader
-// accepts malformed responses.
+// RawConn is a connection for bytes that need not be valid HTTP.
 type RawConn struct {
-	*http1.Reader
-	conn *link
-	stop func() bool
+	conn   net.Conn
+	reader *http1.Reader
+	stop   func() bool
 }
 
 // SendRaw opens a new connection to target, sends exactly data and returns the
@@ -29,18 +30,28 @@ func (t *Transport) SendRaw(ctx context.Context, target *url.URL, data []byte) (
 	if err != nil {
 		return nil, err
 	}
-	l := &link{Conn: conn}
 	c := &RawConn{
-		Reader: http1.NewReader(l, http1.Options{AllowProblems: message.AllProblems()}),
-		conn:   l,
-		stop:   context.AfterFunc(ctx, func() { l.Close() }),
+		conn:   conn,
+		reader: http1.NewReader(conn, http1.Options{AllowProblems: message.AllProblems()}),
+		stop:   context.AfterFunc(ctx, func() { conn.Close() }),
 	}
-	if _, err := l.Write(data); err != nil {
+	if _, err := c.Write(data); err != nil {
 		c.Close()
 		return nil, err
 	}
 	return c, nil
 }
+
+// ReadResponse reads the next response, however malformed it is. It needs the
+// method of the request to know whether a body follows. Read that body to its end
+// before the next response.
+func (c *RawConn) ReadResponse(requestMethod string) (*message.Response, error) {
+	return c.reader.ReadResponse(requestMethod)
+}
+
+// Rest returns the bytes that follow what ReadResponse has read, for answers that
+// are not HTTP.
+func (c *RawConn) Rest() io.Reader { return c.reader.Rest() }
 
 // Write sends more bytes.
 func (c *RawConn) Write(p []byte) (int, error) { return c.conn.Write(p) }

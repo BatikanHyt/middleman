@@ -24,7 +24,7 @@ var ErrUnknownEncoding = errors.New("message: unknown content encoding")
 // starts again from the same bytes. The caller must not modify the result.
 //
 // If the body is larger than limit, ReadBody returns ErrBodyTooLarge, and Body
-// still yields every byte.
+// still yields every byte. A negative limit means no limit.
 func (m *Message) ReadBody(limit int64) ([]byte, error) {
 	if m.Body == nil {
 		return nil, nil
@@ -128,11 +128,12 @@ func (m *Message) dropBody() {
 // readLimited reads r to its end. On an error it also returns what it has read,
 // which is one byte more than limit for ErrBodyTooLarge.
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
-	if limit < math.MaxInt64 {
+	unlimited := limit < 0 || limit == math.MaxInt64
+	if !unlimited {
 		r = io.LimitReader(r, limit+1)
 	}
 	data, err := io.ReadAll(r)
-	if err == nil && int64(len(data)) > limit {
+	if err == nil && !unlimited && int64(len(data)) > limit {
 		err = ErrBodyTooLarge
 	}
 	return data, err

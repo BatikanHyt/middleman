@@ -65,9 +65,11 @@ func TestReadBodyStopsAtLimit(t *testing.T) {
 	if read := 1<<20 - rest.Len(); read > 2000 {
 		t.Errorf("read %d bytes for a limit of 1000", read)
 	}
-	m, _ = withBody("hello")
-	if got, err := m.ReadBody(math.MaxInt64); err != nil || string(got) != "hello" {
-		t.Errorf("no limit: got %q, %v", got, err)
+	for _, unlimited := range []int64{-1, math.MaxInt64} {
+		m, _ = withBody("hello")
+		if got, err := m.ReadBody(unlimited); err != nil || string(got) != "hello" {
+			t.Errorf("limit %d: got %q, %v", unlimited, got, err)
+		}
 	}
 }
 

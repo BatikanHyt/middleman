@@ -128,9 +128,6 @@ func (r *Reader) ReadResponse(requestMethod string) (*message.Response, error) {
 // stops being HTTP, after CONNECT or a 101 response.
 func (r *Reader) Rest() *bufio.Reader { return r.r }
 
-// Buffered returns how many bytes after the last message have already arrived.
-func (r *Reader) Buffered() int { return r.r.Buffered() }
-
 // OnBody watches the body of the message that was just read, before anything
 // reads it. The first read of the body calls start, which may be nil. After
 // that, end is called once: with true when the whole body was consumed, so that

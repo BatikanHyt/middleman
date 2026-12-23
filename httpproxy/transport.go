@@ -401,7 +401,7 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 			res.AddProblem(message.BadChunk)
 		}
 		badChunk = badChunk || http1.HasBadChunk(requestBody)
-		if stopCancel() && complete && reusable && !badChunk && u.reader.Buffered() == 0 {
+		if stopCancel() && complete && reusable && !badChunk && u.reader.Rest().Buffered() == 0 {
 			t.put(u)
 		} else {
 			u.Close()
