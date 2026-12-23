@@ -487,3 +487,33 @@ func TestStaleConnection(t *testing.T) {
 		t.Errorf("status %d, sent %d times", res.StatusCode, deletes.Load())
 	}
 }
+
+// A gRPC server reports an error with a head that ends the response. Clients do
+// not accept it if the end comes in a frame of its own.
+func TestHTTP2AnswerWithoutBody(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header()["Content-Length"] = nil // do not add one
+		w.Header().Set("Grpc-Status", "12")
+		if r.URL.Path == "/304" {
+			w.WriteHeader(304)
+		}
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	authority := newCA(t)
+	_, client := start(t, New(Config{CA: authority, Transport: trusting(server)}))
+	trust(client, authority.Certificate(), true)
+	for _, path := range []string{"/", "/304"} {
+		req, _ := http.NewRequest("GET", server.URL+path, nil)
+		res, err := client.Transport.RoundTrip(req) // a Client hides http.NoBody
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.Body != http.NoBody || res.Header.Get("Grpc-Status") != "12" || res.Header["Content-Length"] != nil {
+			t.Errorf("%s: body %T, header %v", path, res.Body, res.Header)
+		}
+	}
+}

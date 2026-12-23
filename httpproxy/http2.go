@@ -178,14 +178,18 @@ func (a *http2Answer) send() error {
 	header["Date"], header["Content-Type"] = nil, nil // do not add them
 	copyHeader(header, &res.Header)
 	a.hasHeader = true
+	if res.Body == nil || a.x.method == "HEAD" || res.StatusCode == 204 || res.StatusCode == 304 {
+		if !res.Header.Has("Content-Length") {
+			header["Content-Length"] = nil // do not add one
+		}
+		a.w.WriteHeader(res.StatusCode)
+		return nil // without Flush, so that the head ends the response, as gRPC clients expect
+	}
 	a.w.WriteHeader(res.StatusCode)
 	control := http.NewResponseController(a.w)
 	stall := a.x.proxy.config.StallTimeout
 	if err := control.Flush(); err != nil {
 		return err
-	}
-	if res.Body == nil || a.x.method == "HEAD" || res.StatusCode == 204 || res.StatusCode == 304 {
-		return nil
 	}
 	buf := make([]byte, 16<<10)
 	for {
