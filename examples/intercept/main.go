@@ -30,10 +30,13 @@ func main() {
 		}
 		return httpproxy.Default
 	})
-	// Answer without contacting the server.
+	// Answer without contacting the server, or change the request.
 	p.OnRequest(func(ex *httpproxy.Exchange) error {
 		if ex.Request.URL.Hostname() == "ads.example" {
 			ex.Response = message.NewResponse(403, "blocked\n")
+		}
+		if ex.Request.Header.Has("Accept-Encoding") {
+			ex.Request.Header.Set("Accept-Encoding", "gzip") // DecodedBody cannot decode br and zstd
 		}
 		return nil
 	})

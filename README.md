@@ -128,6 +128,18 @@ logged and only ends its own exchange.
 `Body` is a stream. `ReadBody` and `DecodedBody` read all of it, up to a limit, and
 leave it in place for the next reader. A negative limit means no limit. `SetBody` replaces it.
 
+`DecodedBody` can only decode gzip and deflate. Browsers also ask for `br` and `zstd`,
+so change that before the request is sent:
+
+```go
+p.OnRequest(func(ex *httpproxy.Exchange) error {
+	if ex.Request.Header.Has("Accept-Encoding") {
+		ex.Request.Header.Set("Accept-Encoding", "gzip")
+	}
+	return nil
+})
+```
+
 ## Plugins
 
 A plugin is a group of hooks in one Go type. Anyone can write one in their own

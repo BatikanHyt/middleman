@@ -50,6 +50,9 @@ func (m *Message) ReadBody(limit int64) ([]byte, error) {
 // DecodedBody is like ReadBody, but returns the body without its gzip or
 // deflate Content-Encoding. Body keeps the encoded bytes. The limit applies to
 // both the encoded and the decoded size.
+//
+// Browsers also accept br and zstd, which give ErrUnknownEncoding. To avoid that,
+// set the Accept-Encoding of the request to gzip.
 func (m *Message) DecodedBody(limit int64) ([]byte, error) {
 	var decode func([]byte) (io.Reader, error)
 	switch strings.ToLower(strings.Join(m.Header.Values("Content-Encoding"), ",")) {
