@@ -215,6 +215,7 @@ your proxy.
 | [intercept](examples/intercept/main.go) | how to look inside HTTPS |
 | [reverse](examples/reverse/main.go) | how to stand in front of one server |
 | [repeater](examples/repeater/main.go) | how to send a file as a raw request |
+| [pause](examples/pause/main.go) | how to stop a request, edit it and send it on |
 | [plugin](examples/plugin/main.go) | how to write and use a plugin |
 
 ## Contributing

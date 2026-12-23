@@ -1,10 +1,12 @@
-# Made by examples/intercept. The key must stay secret.
+# Made by the examples. The key and the request must stay secret.
 ca.pem
 ca.key
+paused.txt
 
 # Programs from go build ./examples/...
 /forward
 /intercept
+/pause
 /plugin
 /repeater
 /reverse
