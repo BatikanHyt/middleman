@@ -103,8 +103,11 @@ func TestDecodedBody(t *testing.T) {
 	raw, _ := flate.NewWriter(&f, -1)
 	zipped := pack(gzip.NewWriter(&g), &g)
 	for _, tt := range [][2]string{
-		{"", "hello"}, {"GZIP", zipped}, {"x-gzip", zipped},
-		{"deflate", pack(zlib.NewWriter(&z), &z)}, {"deflate", pack(raw, &f)},
+		{"", "hello"},
+		{"GZIP", zipped},
+		{"x-gzip", zipped},
+		{"deflate", pack(zlib.NewWriter(&z), &z)},
+		{"deflate", pack(raw, &f)},
 	} {
 		m, _ := withBody(tt[1])
 		m.Header.Add("Content-Encoding", tt[0])
