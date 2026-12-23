@@ -239,7 +239,8 @@ func (a *http1Answer) send() error {
 		res.Header.Del("Transfer-Encoding") // HTTP/1.0 clients do not know chunks
 	}
 
-	final := res.StatusCode >= 200 && res.StatusCode <= 999 || slices.Contains(res.Problems, message.BadStartLine)
+	final := res.StatusCode >= 200 && res.StatusCode <= 999 ||
+		res.StatusCode < 100 && slices.Contains(res.Problems, message.BadStartLine)
 	if !final && a.upgraded() == nil {
 		return message.ErrInvalidField
 	}

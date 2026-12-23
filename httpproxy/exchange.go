@@ -57,7 +57,7 @@ type exchange struct {
 
 	receivedBody io.ReadCloser         // of the request, or nil
 	bodyRead     chan struct{}         // closed when that was fully read
-	trailerTo    func(*message.Header) // changes where its trailer goes
+	trailerTo    func(*message.Header) // changes where its trailer goes; nil without a body
 	sent         *message.Request      // the copy that the transport got, until noteBody
 }
 
@@ -158,7 +158,9 @@ func (x *exchange) roundTrip() (err error) {
 	if req.Body != nil {
 		sent := *req
 		sent.Trailer = req.Trailer.Clone()
-		x.trailerTo(&sent.Trailer)
+		if x.trailerTo != nil {
+			x.trailerTo(&sent.Trailer)
+		}
 		req, x.sent = &sent, &sent
 	}
 	x.Response, err = x.proxy.roundTripper.RoundTrip(x.ctx, req)

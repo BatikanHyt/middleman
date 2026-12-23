@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/batikanhyt/middleman/message"
 )
@@ -106,7 +107,7 @@ func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*m
 				req.Trailer[http.CanonicalHeaderKey(strings.TrimSpace(name))] = nil
 			}
 		}
-		req.Body = pipeBody(&watchedBody{r.Body, func() { setTrailer(req.Trailer, &r.Trailer) }}, req.ContentLength)
+		req.Body = newPipedBody(&watchedBody{r.Body, func() { setTrailer(req.Trailer, &r.Trailer) }}, req.ContentLength)
 	}
 	res, err := cc.RoundTrip(req.WithContext(ctx))
 	if err != nil {
@@ -128,23 +129,42 @@ func setTrailer(to http.Header, from *message.Header) {
 	}
 }
 
-// pipeBody returns a reader for net/http that gives the bytes of body. net/http
-// closes a request body while it reads it, and then waits for that read. Most
-// bodies cannot stand the first, and a client that pauses its upload would make
-// the second last. So body is read and closed in a goroutine of its own, which
-// also catches its panics.
-func pipeBody(body io.ReadCloser, length int64) *io.PipeReader {
-	size := int64(32 << 10)
-	if length >= 0 {
-		size = min(size, length+1)
-	}
+// pipedBody is a request body for net/http, which closes it while reading it, and
+// then waits for that read. Most bodies cannot stand the first, and a client that
+// pauses its upload would make the second last. So a goroutine reads body, closes
+// it and catches its panics. It starts with the first read, because until then
+// net/http uses the Trailer that the end of body fills in.
+type pipedBody struct {
+	body   io.ReadCloser
+	length int64     // or -1
+	once   sync.Once // starts the goroutine, or closes a body that was never read
+	r      *io.PipeReader
+	w      *io.PipeWriter
+}
+
+func newPipedBody(body io.ReadCloser, length int64) *pipedBody {
 	r, w := io.Pipe()
-	go func() {
-		w.CloseWithError(catch(func() error {
-			_, err := io.CopyBuffer(w, body, make([]byte, size))
-			return err
-		}))
-		catch(body.Close)
-	}()
-	return r
+	return &pipedBody{body: body, length: length, r: r, w: w}
+}
+
+func (b *pipedBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { go b.copy() })
+	return b.r.Read(p)
+}
+
+func (b *pipedBody) Close() error {
+	b.once.Do(func() { catch(b.body.Close) })
+	return b.r.Close()
+}
+
+func (b *pipedBody) copy() {
+	size := int64(32 << 10)
+	if 0 <= b.length && b.length < size {
+		size = b.length + 1
+	}
+	b.w.CloseWithError(catch(func() error {
+		_, err := io.CopyBuffer(b.w, b.body, make([]byte, size))
+		return err
+	}))
+	catch(b.body.Close)
 }

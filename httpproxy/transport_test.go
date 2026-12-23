@@ -411,12 +411,14 @@ func TestRequestBodyClosed(t *testing.T) {
 		p := New(Config{CA: authority, Transport: trusting(server), Logger: quiet().Logger})
 		closed := make(chan struct{}, 10)
 		p.OnRequest(func(ex *Exchange) error {
-			ex.Request.SetBodyStream(&closable{Reader: strings.NewReader("body"), onClose: func() { closed <- struct{}{} }})
+			body := &closable{Reader: strings.NewReader("body"), onClose: func() { closed <- struct{}{} }}
+			ex.Request.SetBodyStream(body)
 			switch ex.Request.URL.Path {
 			case "/bad-header":
 				ex.Request.Header.Set("A", "1\r\n")
 			case "/bad-method":
 				ex.Request.Method = "A B"
+				body.Reader, _ = io.Pipe() // a read would never return
 			case "/unreachable":
 				ex.Request.URL.Host = "127.0.0.1:1"
 			case "/blocked":
@@ -426,8 +428,12 @@ func TestRequestBodyClosed(t *testing.T) {
 		})
 		_, client := start(t, p)
 		trust(client, authority.Certificate(), http2)
-		for path, want := range map[string]int{"/": 200, "/bad-header": 502, "/bad-method": 502, "/unreachable": 502, "/blocked": 502} {
-			if res, _ := do(t, client, "POST", server.URL+path, "x"); res.StatusCode != want {
+		for path, want := range map[string]int{"/": 200, "/empty": 200, "/bad-header": 502, "/bad-method": 502, "/unreachable": 502, "/blocked": 502} {
+			upload := "x"
+			if path == "/empty" {
+				upload = ""
+			}
+			if res, _ := do(t, client, "POST", server.URL+path, upload); res.StatusCode != want {
 				t.Errorf("http2 %v, %s: status %d", http2, path, res.StatusCode)
 			}
 			select {

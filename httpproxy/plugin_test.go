@@ -288,7 +288,10 @@ func TestFailureIsLogged(t *testing.T) {
 		do(t, client, "POST", server.URL, "body")
 		p.Close()
 		got := log.String()
-		if strings.Count(got, "\n") != 1 || !strings.Contains(got, "pluginFunc") || !strings.Contains(got, want) {
+		if lost := want == "MaxBodyCopy"; strings.Contains(got, "exchange failed") != lost || strings.Contains(got, "going on") == lost {
+			t.Errorf("%s: got %q", want, got)
+		}
+		if strings.Count(got, "level=ERROR") != 1 || !strings.Contains(got, "pluginFunc") || !strings.Contains(got, want) {
 			t.Errorf("%s: got %q", want, got)
 		}
 	}
