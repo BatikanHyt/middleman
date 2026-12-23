@@ -129,6 +129,15 @@ To limit the number of clients, give `Serve` a listener such as
 `netutil.LimitListener` from `golang.org/x/net`. To go through another proxy or
 block addresses, set `Transport.Dial`.
 
+## Packages
+
+| Package | For |
+| --- | --- |
+| [middleman](https://pkg.go.dev/github.com/batikanhyt/middleman) | the proxy, its hooks and the transport to servers |
+| [message](https://pkg.go.dev/github.com/batikanhyt/middleman/message) | requests, responses, headers and bodies |
+| [ca](https://pkg.go.dev/github.com/batikanhyt/middleman/ca) | the certificate authority for HTTPS |
+| [http1](https://pkg.go.dev/github.com/batikanhyt/middleman/http1) | reading and writing HTTP/1 without a proxy |
+
 ## Examples
 
 | Example | Shows |

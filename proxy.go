@@ -1,84 +1,18 @@
-// Package middleman is a library for proxies that inspect, change, block and answer
-// HTTP traffic. A Proxy works as a forward proxy, or as a reverse proxy in
-// front of one server.
 package middleman
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/batikanhyt/middleman/ca"
-	"github.com/batikanhyt/middleman/message"
 )
 
 // ErrClosed is returned by Serve after Shutdown or Close.
 var ErrClosed = errors.New("middleman: proxy closed")
-
-// Config configures a Proxy. The zero value is a forward proxy without
-// authentication.
-type Config struct {
-	// CA signs the certificates for intercepted HTTPS. Clients must trust it.
-	// Without it, HTTPS is passed through unseen.
-	CA *ca.Authority
-
-	// LazyConnect connects to an HTTPS server only when there is a request to
-	// send, so that hooks can answer without the server ever being contacted. By
-	// default the server is asked first which protocol it speaks. With
-	// LazyConnect, clients that can use HTTP/1.1 get HTTP/1.1.
-	LazyConnect bool
-
-	// AllowMalformed lets HTTP/1 messages through that break the rules, byte for
-	// byte. Message.Problems says what is wrong with them. By default, bad
-	// requests get 400 and bad responses become 502.
-	AllowMalformed bool
-
-	// Reverse makes the proxy a reverse proxy. For HTTPS, give Serve a listener
-	// from tls.NewListener; ca.Authority.GetCertificate can provide certificates.
-	Reverse *Reverse
-
-	// Authenticate checks the Proxy-Authorization header of every request to a
-	// forward proxy, and returns the name of the user. After an error the client
-	// gets 407 and no request hook runs. See BasicAuth.
-	Authenticate func(*message.Request) (user string, err error)
-
-	// Transport sends the requests. The default is a Transport that uses
-	// UpstreamTLS and AllowMalformed. Another type of RoundTripper is only
-	// contacted for requests, as with LazyConnect, and tunnels that are passed
-	// through do not use it.
-	Transport   RoundTripper
-	UpstreamTLS *tls.Config
-
-	MaxHeadBytes int           // limit for a request head; default 256 KB
-	HeadTimeout  time.Duration // to receive a request head; default 30 s
-	IdleTimeout  time.Duration // between requests of a client; default 90 s
-	// StallTimeout is how long a client may take none of the data that is ready
-	// for it, as when a download is paused. The default is 5 minutes, and a
-	// negative value means no limit.
-	StallTimeout time.Duration
-
-	// Logger gets failures, but never headers or bodies. The default is silent.
-	Logger *slog.Logger
-}
-
-// Reverse configures a reverse proxy.
-type Reverse struct {
-	// Target is the server, such as http://localhost:3000. If it has a path,
-	// that is put before the path of each request.
-	Target *url.URL
-	// KeepHost sends the Host header of the client instead of the target's.
-	KeepHost bool
-	// SetForwarded adds X-Forwarded-For, -Host and -Proto. Such headers from the
-	// client are always removed, because clients can forge them.
-	SetForwarded bool
-}
 
 // Proxy is an intercepting proxy. Add all hooks before calling Serve.
 //
@@ -141,57 +75,6 @@ func New(config Config) *Proxy {
 	return p
 }
 
-// OnClientConnect adds a hook for new client connections. An error closes the
-// connection.
-func (p *Proxy) OnClientConnect(hook func(*Conn) error) { p.onConnect = append(p.onConnect, hook) }
-
-// OnClientDisconnect adds a hook that runs once for every client connection
-// when it ends, also if OnClientConnect refused it.
-func (p *Proxy) OnClientDisconnect(hook func(*Conn)) { p.onDisconnect = append(p.onDisconnect, hook) }
-
-// OnRequest adds a hook that can change a request before it is sent. If it sets
-// Exchange.Response, the client gets that response, the request is not sent and
-// later request hooks are skipped. After an error the request is not sent
-// either, and OnError hooks run.
-func (p *Proxy) OnRequest(hook func(*Exchange) error) { p.onRequest = append(p.onRequest, hook) }
-
-// OnResponse adds a hook that can change a response. It runs when the head has
-// arrived, while the body is still streaming. Responses set by a request hook
-// come here too.
-func (p *Proxy) OnResponse(hook func(*Exchange) error) { p.onResponse = append(p.onResponse, hook) }
-
-// OnError adds a hook that runs when the server failed or another hook returned
-// an error. The client gets status 502 unless the hook sets Exchange.Response.
-func (p *Proxy) OnError(hook func(*Exchange, error)) { p.onError = append(p.onError, hook) }
-
-// OnComplete adds a hook that runs once at the end of every exchange, after the
-// response body was sent, failed or was abandoned.
-func (p *Proxy) OnComplete(hook func(*Exchange)) { p.onComplete = append(p.onComplete, hook) }
-
-// OnTunnel adds a hook that decides what happens to a tunnel, which clients open
-// for HTTPS and other protocols. The first answer other than Default counts.
-func (p *Proxy) OnTunnel(hook func(*Tunnel) Action) { p.onTunnel = append(p.onTunnel, hook) }
-
-// OnTunnelData adds a hook that sees and can change the bytes of tunnels that
-// are passed through. It may run for both directions at the same time.
-func (p *Proxy) OnTunnelData(hook func(*Tunnel, *Chunk)) {
-	p.onTunnelData = append(p.onTunnelData, hook)
-}
-
-// OnTunnelError adds a hook that runs when a tunnel cannot be used: the server is
-// unreachable, or the client ended the TLS handshake. Clients do that if they
-// do not trust the CA. Such hosts can get PassThrough the next time.
-func (p *Proxy) OnTunnelError(hook func(*Tunnel, error)) {
-	p.onTunnelErr = append(p.onTunnelErr, hook)
-}
-
-// OnWebSocketMessage adds a hook that can change or drop WebSocket messages. The
-// Exchange is the one that opened the WebSocket. OnComplete runs when the
-// WebSocket closes.
-func (p *Proxy) OnWebSocketMessage(hook func(*Exchange, *WebSocketMessage)) {
-	p.onWebSocketMessage = append(p.onWebSocketMessage, hook)
-}
-
 // ListenAndServe listens on a TCP address and calls Serve. Without a host, as
 // in ":8080", everyone who can reach this machine can use the proxy.
 func (p *Proxy) ListenAndServe(address string) error {
@@ -247,19 +130,6 @@ func (p *Proxy) Serve(listener net.Listener) error {
 			c.serve()
 		}()
 	}
-}
-
-func (c *Config) check() error {
-	if c.Reverse == nil {
-		return nil
-	}
-	if _, err := routeTo(context.Background(), c.Reverse.Target); err != nil {
-		return errors.New("middleman: Reverse.Target must be an http or https URL with a host")
-	}
-	if c.Authenticate != nil {
-		return errors.New("middleman: Authenticate only works with a forward proxy")
-	}
-	return nil
 }
 
 // Shutdown stops accepting clients, closes idle connections and waits until the

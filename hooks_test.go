@@ -1,0 +1,90 @@
+package middleman
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+)
+
+// panicking is a body that a buggy hook could set.
+type panicking struct{}
+
+func (panicking) Read([]byte) (int, error) { panic("bug") }
+
+func (panicking) Close() error { return nil }
+
+// A bug in a hook must fail its own exchange, end that exchange properly, and
+// leave the proxy running. The server must not see a request that a hook failed
+// to check.
+func TestPanicFailsOneExchange(t *testing.T) {
+	t.Parallel()
+	quiet := slog.New(slog.DiscardHandler)
+	for _, http2 := range []bool{false, true} {
+		server := secure(t, http2)
+		authority := newCA(t)
+		p := New(Config{CA: authority, UpstreamTLS: trusting(server), Logger: quiet})
+		completed := make(chan error, 1)
+		p.OnRequest(func(ex *Exchange) error {
+			switch ex.Request.URL.Path {
+			case "/request":
+				panic("bug")
+			case "/request-body":
+				ex.Request.Header.Del("Content-Length")
+				ex.Request.Header.Set("Transfer-Encoding", "chunked")
+				ex.Request.Body = panicking{}
+			}
+			return nil
+		})
+		p.OnResponse(func(ex *Exchange) error {
+			if ex.Request.URL.Path == "/response" {
+				panic("bug")
+			}
+			return nil
+		})
+		p.OnError(func(ex *Exchange, err error) {
+			if ex.Request.URL.Path == "/error" || !strings.Contains(err.Error(), "bug") {
+				panic("bug")
+			}
+		})
+		p.OnComplete(func(ex *Exchange) {
+			completed <- ex.Err
+			panic("bug")
+		})
+		p.OnClientDisconnect(func(*Conn) { panic("bug") })
+		_, client := start(t, p)
+		trust(client, authority.Certificate(), http2)
+
+		for path, want := range map[string]int{"/request": 502, "/request-body": 502, "/response": 502, "/fine": 200} {
+			if res, _ := do(t, client, "POST", server.URL+path, "x"); res.StatusCode != want {
+				t.Errorf("http2 %v, %s: status %d, want %d", http2, path, res.StatusCode, want)
+			}
+			if err := <-completed; (err != nil) != (want == 502) {
+				t.Errorf("http2 %v, %s: Err is %v", http2, path, err)
+			}
+		}
+	}
+}
+
+// Tunnel hooks decide what is allowed, so a bug in one must not open a tunnel.
+func TestPanicRejectsTunnel(t *testing.T) {
+	server := secure(t, false)
+	p := New(Config{Logger: slog.New(slog.DiscardHandler)})
+	p.OnTunnel(func(*Tunnel) Action { panic("bug") })
+	_, client := start(t, p)
+	trust(client, server.Certificate(), false)
+	if _, err := client.Get(server.URL); err == nil || !strings.Contains(err.Error(), "Forbidden") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// The hooks for tunnel data run in goroutines of their own.
+func TestPanicEndsTunnel(t *testing.T) {
+	server := secure(t, false)
+	p := New(Config{Logger: slog.New(slog.DiscardHandler)})
+	p.OnTunnelData(func(*Tunnel, *Chunk) { panic("bug") })
+	_, client := start(t, p)
+	trust(client, server.Certificate(), false)
+	if _, err := client.Get(server.URL); err == nil {
+		t.Error("the tunnel works")
+	}
+}

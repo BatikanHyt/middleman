@@ -1,0 +1,202 @@
+package middleman
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/batikanhyt/middleman/message"
+)
+
+// slowClose gives a server time to answer after TLS has said goodbye.
+type slowClose struct{ net.Conn }
+
+func (c slowClose) Close() error {
+	time.Sleep(100 * time.Millisecond)
+	return c.Conn.Close()
+}
+
+// A request that breaks off halfway has failed, even if the server answers the
+// half that it got.
+func TestBrokenOffRequest(t *testing.T) {
+	t.Parallel()
+	server := secure(t, false)
+	transport := &Transport{TLS: trusting(server), Dial: func(ctx context.Context, address string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, "tcp", address)
+		return slowClose{conn}, err
+	}}
+	target, _ := url.Parse(server.URL)
+	r := &message.Request{Method: "POST", URL: target}
+	r.Header.Add("Host", target.Host)
+	r.SetBodyStream(io.NopCloser(io.MultiReader(strings.NewReader("half"), iotest.ErrReader(errors.New("lost")))))
+	if res, err := transport.RoundTrip(context.Background(), r); err == nil || !strings.Contains(err.Error(), "lost") {
+		t.Errorf("got %+v, %v", res, err)
+	}
+}
+
+func TestSilentServer(t *testing.T) {
+	for name, tt := range map[string]struct {
+		read bool
+		body io.Reader
+	}{
+		"no answer":              {true, nil},
+		"no answer to a body":    {true, strings.NewReader("body")},
+		"does not read the body": {false, zeros{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, client := start(t, New(Config{Transport: &Transport{
+				ResponseTimeout: 200 * time.Millisecond, StallTimeout: 200 * time.Millisecond,
+			}}))
+			res, err := client.Post(silent(t, tt.read), "", tt.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != 502 {
+				t.Errorf("status %d", res.StatusCode)
+			}
+		})
+	}
+}
+
+// Clients of the same server share its connections, and a client that can only
+// speak HTTP/1.1 does not take HTTP/2 away from the others.
+func TestServerConnectionsShared(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	server.EnableHTTP2 = true
+	var conns atomic.Int64
+	server.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+	authority := newCA(t)
+	address, _ := start(t, New(Config{CA: authority, UpstreamTLS: trusting(server)}))
+	for _, want := range []string{"HTTP/1.1", "HTTP/1.1", "HTTP/2.0", "HTTP/2.0", "HTTP/1.1"} {
+		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: address})}, Timeout: 5 * time.Second}
+		trust(client, authority.Certificate(), want == "HTTP/2.0")
+		if res, _ := do(t, client, "GET", server.URL, ""); res.Proto != want {
+			t.Errorf("got %s, want %s", res.Proto, want)
+		}
+		client.CloseIdleConnections()
+	}
+	if conns.Load() != 2 {
+		t.Errorf("%d server connections, want one for each protocol", conns.Load())
+	}
+}
+
+// NTLM logs in a connection, not a request. Another client on that connection
+// would act as the user who logged in.
+func TestConnectionLoginNotShared(t *testing.T) {
+	type key struct{}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := r.Context().Value(key{}).(*atomic.Value)
+		if login := r.Header.Get("Authorization"); login != "" {
+			user.Store(strings.TrimPrefix(login, "NTLM "))
+		}
+		name, _ := user.Load().(string)
+		io.WriteString(w, name)
+	}))
+	server.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		return context.WithValue(ctx, key{}, new(atomic.Value))
+	}
+	server.Start()
+	defer server.Close()
+	address, ann := start(t, New(Config{}))
+	bob := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: address})}, Timeout: 5 * time.Second}
+	defer bob.CloseIdleConnections()
+
+	req, _ := http.NewRequest("GET", server.URL, nil)
+	req.Header.Set("Authorization", "NTLM ann")
+	res, err := ann.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, res.Body)
+	res.Body.Close()
+	if _, user := do(t, bob, "GET", server.URL, ""); user != "" {
+		t.Errorf("bob is logged in as %q", user)
+	}
+	if _, user := do(t, ann, "GET", server.URL, ""); user != "ann" {
+		t.Errorf("ann is logged in as %q", user)
+	}
+}
+
+func TestRequestTrailer(t *testing.T) {
+	for _, http2 := range []bool{false, true} {
+		got := make(chan string, 1)
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			got <- r.Trailer.Get("Sum")
+		}))
+		server.EnableHTTP2 = http2
+		server.StartTLS()
+		defer server.Close()
+		authority := newCA(t)
+		_, client := start(t, New(Config{CA: authority, UpstreamTLS: trusting(server)}))
+		trust(client, authority.Certificate(), http2)
+		req, _ := http.NewRequest("POST", server.URL, io.MultiReader(strings.NewReader("hi")))
+		req.Trailer = http.Header{"Sum": {"42"}}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if sum := <-got; sum != "42" {
+			t.Errorf("http2 %v: trailer %q", http2, sum)
+		}
+	}
+}
+
+// Dial must be used for every connection, or a rule about addresses would have
+// a hole.
+func TestDial(t *testing.T) {
+	plain, _, _ := echo(t)
+	tls := secure(t, true)
+	for name, tt := range map[string]struct {
+		action Action
+		url    string
+	}{
+		"plain":        {Default, plain.URL},
+		"intercepted":  {Intercept, tls.URL},
+		"pass through": {PassThrough, tls.URL},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var dialed atomic.Value
+			authority := newCA(t)
+			p := New(Config{CA: authority, Transport: &Transport{Dial: func(ctx context.Context, address string) (net.Conn, error) {
+				dialed.Store(address)
+				return nil, errors.New("not allowed")
+			}}})
+			p.OnTunnel(func(*Tunnel) Action { return tt.action })
+			_, client := start(t, p)
+			trust(client, authority.Certificate(), true)
+			if res, err := client.Get(tt.url); err == nil && res.StatusCode != 502 {
+				t.Errorf("status %d", res.StatusCode)
+			}
+			if address, _ := dialed.Load().(string); !strings.HasSuffix(tt.url, "://"+address) || address == "" {
+				t.Errorf("dialed %q", address)
+			}
+		})
+	}
+}
+
+// A transport of the user must not make the proxy call itself either.
+func TestSelfWithOwnTransport(t *testing.T) {
+	address, client := start(t, New(Config{Transport: &Transport{}}))
+	if res, _ := do(t, client, "GET", "http://"+address+"/", ""); res.StatusCode != 502 {
+		t.Errorf("status %d", res.StatusCode)
+	}
+}

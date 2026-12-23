@@ -1,11 +1,9 @@
 package middleman
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,58 +14,6 @@ import (
 
 	"github.com/batikanhyt/middleman/message"
 )
-
-// start runs p and returns a client that uses it as its proxy.
-func start(t *testing.T, p *Proxy) (address string, client *http.Client) {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go p.Serve(listener)
-	t.Cleanup(func() { p.Close() })
-	address = listener.Addr().String()
-	transport := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: address})}
-	t.Cleanup(transport.CloseIdleConnections)
-	return address, &http.Client{Transport: transport, Timeout: 5 * time.Second}
-}
-
-// echo answers with what it received. It counts requests and connections.
-func echo(t *testing.T) (server *httptest.Server, requests, conns *atomic.Int64) {
-	requests, conns = new(atomic.Int64), new(atomic.Int64)
-	server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		body, _ := io.ReadAll(r.Body)
-		w.Header().Set("Got", r.Method+" "+r.RequestURI+" "+r.Host+" "+r.Header.Get("X-Test")+r.Header.Get("Proxy-Authorization")+r.Header.Get("X-Forwarded-For"))
-		w.Write(body)
-	}))
-	server.Config.ConnState = func(_ net.Conn, s http.ConnState) {
-		if s == http.StateNew {
-			conns.Add(1)
-		}
-	}
-	server.Start()
-	t.Cleanup(server.Close)
-	return server, requests, conns
-}
-
-func do(t *testing.T, c *http.Client, method, target, body string) (*http.Response, string) {
-	t.Helper()
-	req, err := http.NewRequest(method, target, strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := c.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	text, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res, string(text)
-}
 
 func TestForward(t *testing.T) {
 	server, _, conns := echo(t)
@@ -196,34 +142,5 @@ func TestStreamAndLeave(t *testing.T) {
 	case <-left:
 	case <-time.After(3 * time.Second):
 		t.Error("the server request goes on")
-	}
-}
-
-func TestRawClient(t *testing.T) {
-	server, _, _ := echo(t)
-	address, _ := start(t, New(Config{}))
-	for name, tt := range map[string]struct{ request, body, want string }{
-		"malformed":   {"GET http://h/ HTTP/1.1\r\nHost : h\r\n\r\n", "", "HTTP/1.1 400 "},
-		"not a proxy": {"GET / HTTP/1.1\r\nHost: h\r\n\r\n", "", "HTTP/1.1 400 "},
-		"expect":      {"POST " + server.URL + "/ HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n", "hi", "HTTP/1.1 100 "},
-	} {
-		conn, err := net.Dial("tcp", address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conn.SetDeadline(time.Now().Add(3 * time.Second))
-		io.WriteString(conn, tt.request)
-		r := bufio.NewReader(conn)
-		if line, err := r.ReadString('\n'); !strings.HasPrefix(line, tt.want) {
-			t.Errorf("%s: got %q, %v", name, line, err)
-		}
-		if tt.body != "" {
-			r.ReadString('\n')
-			io.WriteString(conn, tt.body)
-			if line, err := r.ReadString('\n'); !strings.HasPrefix(line, "HTTP/1.1 200 ") {
-				t.Errorf("%s: got %q, %v", name, line, err)
-			}
-		}
-		conn.Close()
 	}
 }
