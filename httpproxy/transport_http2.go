@@ -14,19 +14,15 @@ import (
 )
 
 func (t *Transport) newHTTP2(to route, conn net.Conn) (*http.ClientConn, error) {
-	maxHead := limit(t.MaxHeadBytes, defaultMaxHead)
-	if maxHead == 0 {
-		maxHead = hugeHead
-	}
 	single := &http.Transport{
 		DialTLSContext:     func(context.Context, string, string) (net.Conn, error) { return conn, nil },
 		Protocols:          onlyHTTP2,
 		DisableCompression: true, // bodies stay as the server sent them
-		IdleConnTimeout:    limit(t.IdleTimeout, defaultIdle),
+		IdleConnTimeout:    t.idleTimeout(),
 
-		MaxResponseHeaderBytes: int64(maxHead),
-		ResponseHeaderTimeout:  limit(t.ResponseTimeout, defaultStall),
-		HTTP2:                  &http.HTTP2Config{WriteByteTimeout: limit(t.StallTimeout, defaultStall)},
+		MaxResponseHeaderBytes: int64(http2HeadLimit(t.MaxHeadBytes)),
+		ResponseHeaderTimeout:  t.responseTimeout(),
+		HTTP2:                  &http.HTTP2Config{WriteByteTimeout: t.stallTimeout()},
 	}
 	cc, err := single.NewClientConn(context.Background(), "https", to.address)
 	if err != nil {

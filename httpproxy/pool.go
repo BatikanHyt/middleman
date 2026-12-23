@@ -72,7 +72,7 @@ func (t *Transport) put(u *upstream) {
 	t.idle[u.route] = append(t.idle[u.route], u)
 	t.count++
 	u.stopWatch = u.watch(closedChan, func() { t.drop(u) })
-	if timeout := limit(t.IdleTimeout, defaultIdle); timeout > 0 {
+	if timeout := t.idleTimeout(); timeout > 0 {
 		u.expiry = time.AfterFunc(timeout, func() { t.drop(u) })
 	}
 }

@@ -166,10 +166,14 @@ func TestHTTPSWithoutTunnel(t *testing.T) {
 	}
 }
 
+// A request for the proxy itself would go round in circles, also with a transport
+// of the user.
 func TestSelf(t *testing.T) {
-	address, client := start(t, New(Config{}))
-	if res, _ := do(t, client, "GET", "http://"+address+"/", ""); res.StatusCode != 502 {
-		t.Errorf("status %d", res.StatusCode)
+	for _, transport := range []*Transport{nil, {}} {
+		address, client := start(t, New(Config{Transport: transport}))
+		if res, _ := do(t, client, "GET", "http://"+address+"/", ""); res.StatusCode != 502 {
+			t.Errorf("status %d", res.StatusCode)
+		}
 	}
 }
 
@@ -260,5 +264,24 @@ func TestRoundTripper(t *testing.T) {
 	}
 	if _, err := client.Get("https://tunnel.example/"); err == nil || dials.Load() != 1 {
 		t.Errorf("tunnel: %v after %d connections", err, dials.Load())
+	}
+}
+
+// Hooks must also see HTTP without TLS in a tunnel, as some clients send it.
+func TestHTTPInTunnel(t *testing.T) {
+	server, _, _ := echo(t)
+	host := strings.TrimPrefix(server.URL, "http://")
+	p := New(Config{CA: newCA(t)})
+	urls := make(chan string, 1)
+	p.OnRequest(func(ex *Exchange) error { urls <- ex.Request.URL.String(); return nil })
+	address, _ := start(t, p)
+	conn, r := connect(t, address, host)
+	fmt.Fprintf(conn, "GET /a HTTP/1.1\r\nHost: %s\r\n\r\n", host)
+	res, err := http.ReadResponse(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url := <-urls; res.StatusCode != 200 || url != server.URL+"/a" {
+		t.Errorf("status %d, the hook got %s", res.StatusCode, url)
 	}
 }

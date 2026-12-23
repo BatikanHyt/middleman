@@ -26,6 +26,15 @@ var onlyHTTP2 = func() *http.Protocols {
 	return p
 }()
 
+// http2HeadLimit returns the value of a MaxHeadBytes setting for net/http, where
+// zero does not mean that there is no limit.
+func http2HeadLimit(setting int) int {
+	if n := limit(setting, defaultMaxHead); n > 0 {
+		return n
+	}
+	return 1 << 30
+}
+
 // serveHTTP2 serves a client whose TLS handshake chose HTTP/2.
 func (c *client) serveHTTP2(conn *tls.Conn) {
 	var mu sync.Mutex
@@ -33,10 +42,6 @@ func (c *client) serveHTTP2(conn *tls.Conn) {
 	var handlers sync.WaitGroup
 	closed := make(chan struct{})
 	listener := &oneConn{conn: conn, done: make(chan struct{})}
-	maxHead := limit(c.proxy.config.MaxHeadBytes, defaultMaxHead)
-	if maxHead == 0 {
-		maxHead = hugeHead // net/http has a limit of its own for zero
-	}
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
@@ -50,9 +55,9 @@ func (c *client) serveHTTP2(conn *tls.Conn) {
 			c.handleHTTP2(w, r)
 		}),
 		Protocols:      onlyHTTP2,
-		IdleTimeout:    limit(c.proxy.config.IdleTimeout, defaultIdle),
-		MaxHeaderBytes: maxHead,
-		HTTP2:          &http.HTTP2Config{WriteByteTimeout: limit(c.proxy.config.StallTimeout, defaultStall)},
+		IdleTimeout:    c.proxy.config.IdleTimeout,
+		MaxHeaderBytes: http2HeadLimit(c.proxy.config.MaxHeadBytes),
+		HTTP2:          &http.HTTP2Config{WriteByteTimeout: c.proxy.config.StallTimeout},
 		BaseContext:    func(net.Listener) context.Context { return c.proxy.ctx },
 		ErrorLog:       log.New(io.Discard, "", 0),
 		ConnState: func(_ net.Conn, state http.ConnState) {
@@ -103,7 +108,7 @@ func (l *oneConn) Close() error {
 func (l *oneConn) Addr() net.Addr { return l.conn.LocalAddr() }
 
 func (c *client) handleHTTP2(w http.ResponseWriter, r *http.Request) {
-	if stall := limit(c.proxy.config.StallTimeout, defaultStall); stall > 0 {
+	if stall := c.proxy.config.StallTimeout; stall > 0 {
 		r.Body = &stallingBody{r.Body, http.NewResponseController(w), stall}
 	}
 	req := fromHTTPRequest(r)
@@ -173,7 +178,7 @@ func (a *http2Answer) send() error {
 	a.hasHeader = true
 	a.w.WriteHeader(res.StatusCode)
 	control := http.NewResponseController(a.w)
-	stall := limit(a.x.proxy.config.StallTimeout, defaultStall)
+	stall := a.x.proxy.config.StallTimeout
 	if err := control.Flush(); err != nil {
 		return err
 	}

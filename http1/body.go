@@ -63,7 +63,7 @@ type body struct {
 	remaining int64  // content left in the chunk or the body
 	line      []byte // the start of a line that has not fully arrived
 	overhead  int    // bytes of chunk extensions, then of the trailer
-	wasRead   bool
+	wasRead   bool   // Read was called
 	closed    bool
 	err       error // the first error, returned from then on
 
@@ -81,12 +81,10 @@ func HasBadChunk(content io.Reader) bool {
 	return ok && b.badChunk.Load()
 }
 
+// newBody returns a body with any framing but noBody.
 func newBody(r *bufio.Reader, f framing, length int64, m *message.Message, allowBadChunk bool) *body {
 	b := &body{r: r, framing: f, length: length, message: m, trailer: &m.Trailer, allowBadChunk: allowBadChunk}
 	switch f {
-	case noBody:
-		b.state = finished
-		b.complete.Store(true)
 	case fixedLength:
 		b.remaining = length
 	case chunked:
@@ -96,9 +94,6 @@ func newBody(r *bufio.Reader, f framing, length int64, m *message.Message, allow
 	}
 	return b
 }
-
-// started reports whether Read was called.
-func (b *body) started() bool { return b.wasRead }
 
 // done reports whether the whole body was consumed. It may be called from
 // another goroutine than the one that reads.

@@ -65,7 +65,7 @@ func write(w io.Writer, head []byte, m *message.Message, f framing, length int64
 		return ErrBodyLength
 	}
 	// The original bytes only fit if no hook changed the length headers.
-	if b, ok := m.Body.(*body); ok && f != noBody && !b.started() && b.framing == f && b.length == length {
+	if b, ok := m.Body.(*body); ok && f != noBody && !b.wasRead && b.framing == f && b.length == length {
 		return b.relay(w, head)
 	}
 	if _, err := w.Write(head); err != nil || f == noBody {

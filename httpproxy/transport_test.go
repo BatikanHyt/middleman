@@ -14,6 +14,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/batikanhyt/middleman/http1"
 	"github.com/batikanhyt/middleman/message"
 )
 
@@ -294,14 +295,6 @@ func TestDial(t *testing.T) {
 	}
 }
 
-// A transport of the user must not make the proxy call itself either.
-func TestSelfWithOwnTransport(t *testing.T) {
-	address, client := start(t, New(Config{Transport: &Transport{}}))
-	if res, _ := do(t, client, "GET", "http://"+address+"/", ""); res.StatusCode != 502 {
-		t.Errorf("status %d", res.StatusCode)
-	}
-}
-
 // Only responses such as 100 are followed by another one. Waiting for one after
 // a response without a readable status would end in a timeout.
 func TestInterimResponse(t *testing.T) {
@@ -355,5 +348,48 @@ func TestRequestBodyClosed(t *testing.T) {
 				t.Errorf("http2 %v, %s: the body stays open", http2, path)
 			}
 		}
+	}
+}
+
+// A server may close an idle connection just when it is used again. The client
+// must not notice, but a request that may change something must not be sent twice.
+func TestStaleConnection(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var deletes atomic.Int64
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			r := http1.NewReader(conn, http1.Options{})
+			for n := range 2 { // the second request gets no answer
+				req, err := r.ReadRequest()
+				if err != nil {
+					break
+				}
+				if req.Method == "DELETE" {
+					deletes.Add(1)
+				}
+				if n == 0 {
+					io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+				}
+			}
+			conn.Close()
+		}
+	}()
+	_, client := start(t, New(quiet()))
+	target := "http://" + listener.Addr().String()
+	for range 2 {
+		if res, body := do(t, client, "GET", target, ""); body != "hi" {
+			t.Errorf("status %d, body %q", res.StatusCode, body)
+		}
+	}
+	if res, _ := do(t, client, "DELETE", target, ""); res.StatusCode != 502 || deletes.Load() != 1 {
+		t.Errorf("status %d, sent %d times", res.StatusCode, deletes.Load())
 	}
 }

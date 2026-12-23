@@ -22,7 +22,7 @@ var ErrClosed = errors.New("httpproxy: proxy closed")
 // A panic in a hook is logged and counts as an error of that hook. In OnTunnel
 // it means Reject. For plugins, PluginSettings can change what a failure does.
 type Proxy struct {
-	config       Config
+	config       Config // with the defaults for timeouts; zero means no limit here
 	transport    *Transport
 	roundTripper RoundTripper // the same as transport, unless the user has set another
 	log          *slog.Logger
@@ -51,6 +51,9 @@ func New(config Config) *Proxy {
 		listeners:    make(map[net.Listener]struct{}),
 		clients:      make(map[*Conn]struct{}),
 	}
+	p.config.HeadTimeout = limit(config.HeadTimeout, defaultHead)
+	p.config.IdleTimeout = limit(config.IdleTimeout, defaultIdle)
+	p.config.StallTimeout = limit(config.StallTimeout, defaultStall)
 	if p.transport == nil {
 		p.transport = &Transport{AllowProblems: config.AllowProblems}
 	}

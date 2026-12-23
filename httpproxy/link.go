@@ -1,6 +1,7 @@
 package httpproxy
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"net"
@@ -150,3 +151,11 @@ func closeWrite(w io.Writer) error {
 	}
 	return errors.New("httpproxy: connection cannot be half closed")
 }
+
+// bufferedLink is a link of which some bytes were already read into a buffer.
+type bufferedLink struct {
+	*link
+	r *bufio.Reader // reads from the link
+}
+
+func (l *bufferedLink) Read(p []byte) (int, error) { return l.r.Read(p) }

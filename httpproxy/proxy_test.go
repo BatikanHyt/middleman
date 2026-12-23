@@ -1,12 +1,16 @@
 package httpproxy
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -142,5 +146,76 @@ func TestStreamAndLeave(t *testing.T) {
 	case <-left:
 	case <-time.After(3 * time.Second):
 		t.Error("the server request goes on")
+	}
+}
+
+// Shutdown must let requests finish. Tunnels and WebSockets may never end, so it
+// must close them, or it would wait for ever.
+func TestShutdown(t *testing.T) {
+	arrived, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(arrived)
+		<-release
+		io.WriteString(w, "done")
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	socket, _, _ := answering(t, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+
+	authority := newCA(t)
+	p := New(Config{CA: authority, Transport: trusting(server)})
+	p.OnTunnel(func(t *Tunnel) Action {
+		if strings.HasSuffix(server.URL, t.Host) {
+			return Intercept
+		}
+		return PassThrough
+	})
+	address, client := start(t, p)
+	trust(client, authority.Certificate(), true)
+
+	host := strings.TrimPrefix(socket, "http://")
+	tunnel, _ := connect(t, address, host)
+	ws, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	ws.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprintf(ws, "GET %s/ HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", socket, host)
+	if line, err := bufio.NewReader(ws).ReadString('\n'); !strings.Contains(line, " 101 ") {
+		t.Fatalf("got %q, %v", line, err)
+	}
+	body := make(chan string, 1)
+	go func() {
+		res, err := client.Get(server.URL)
+		if err != nil {
+			body <- err.Error()
+			return
+		}
+		defer res.Body.Close()
+		text, _ := io.ReadAll(res.Body)
+		body <- res.Proto + " " + string(text)
+	}()
+	<-arrived
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.Shutdown(t.Context()) }()
+	for name, conn := range map[string]net.Conn{"tunnel": tunnel, "WebSocket": ws} {
+		if _, err := io.Copy(io.Discard, conn); errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("the %s stays open", name)
+		}
+	}
+	select {
+	case err := <-stopped:
+		t.Errorf("Shutdown did not wait for the request: %v", err)
+	default:
+	}
+	close(release)
+	if got := <-body; got != "HTTP/2.0 done" {
+		t.Errorf("the client got %q", got)
+	}
+	if err := <-stopped; err != nil {
+		t.Error(err)
 	}
 }

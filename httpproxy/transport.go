@@ -25,7 +25,6 @@ const (
 	writeGrace = 50 * time.Millisecond
 
 	defaultMaxHead = 256 << 10
-	hugeHead       = 1 << 30 // for HTTP/2, which needs a number
 	defaultDial    = 10 * time.Second
 	defaultHead    = 30 * time.Second
 	defaultIdle    = 90 * time.Second
@@ -106,6 +105,12 @@ type upstream struct {
 	loggedIn bool
 	owner    *Conn
 }
+
+// In these, zero means no limit.
+func (t *Transport) dialTimeout() time.Duration     { return limit(t.DialTimeout, defaultDial) }
+func (t *Transport) idleTimeout() time.Duration     { return limit(t.IdleTimeout, defaultIdle) }
+func (t *Transport) responseTimeout() time.Duration { return limit(t.ResponseTimeout, defaultStall) }
+func (t *Transport) stallTimeout() time.Duration    { return limit(t.StallTimeout, defaultStall) }
 
 // RoundTrip implements RoundTripper.
 func (t *Transport) RoundTrip(ctx context.Context, r *message.Request) (*message.Response, error) {
@@ -276,7 +281,7 @@ func repeatable(r *message.Request) bool {
 }
 
 func (t *Transport) dialTCP(ctx context.Context, address string) (net.Conn, error) {
-	ctx, cancel := withLimit(ctx, limit(t.DialTimeout, defaultDial))
+	ctx, cancel := withLimit(ctx, t.dialTimeout())
 	defer cancel()
 	dial := t.Dial
 	if dial == nil {
@@ -294,7 +299,7 @@ func (t *Transport) dialTCP(ctx context.Context, address string) (net.Conn, erro
 			return nil, err
 		}
 	}
-	return &link{Conn: conn, stallTimeout: limit(t.StallTimeout, defaultStall)}, nil
+	return &link{Conn: conn, stallTimeout: t.stallTimeout()}, nil
 }
 
 // dial connects to a server, for https with TLS. The protocol is one of
@@ -313,7 +318,7 @@ func (t *Transport) dial(ctx context.Context, to route, protocols []string) (net
 	}
 	config.NextProtos = protocols
 	secure := tls.Client(conn, config)
-	ctx, cancel := withLimit(ctx, limit(t.DialTimeout, defaultDial))
+	ctx, cancel := withLimit(ctx, t.dialTimeout())
 	defer cancel()
 	if err := secure.HandshakeContext(ctx); err != nil {
 		conn.Close()
@@ -345,7 +350,7 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 	limitAnswer := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		if timeout := limit(t.ResponseTimeout, defaultStall); timeout > 0 && !answered {
+		if timeout := t.responseTimeout(); timeout > 0 && !answered {
 			u.SetReadDeadline(time.Now().Add(timeout))
 		}
 	}
@@ -388,7 +393,7 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 		return nil, fmt.Errorf("httpproxy: no response from %s: %w", u.route, err)
 	}
 	if res.StatusCode == 101 {
-		res.Body = &upgraded{u.reader.Rest(), u.link}
+		res.Body = &bufferedLink{u.link, u.reader.Rest()}
 		return res, nil
 	}
 
@@ -449,14 +454,6 @@ func (u *upstream) readResponse(r *message.Request) (*message.Response, error) {
 		}
 	}
 }
-
-// upgraded is a connection after a 101 response.
-type upgraded struct {
-	reader interface{ Read([]byte) (int, error) } // has bytes that arrived early
-	*link
-}
-
-func (u *upgraded) Read(p []byte) (int, error) { return u.reader.Read(p) }
 
 var closedChan = func() chan struct{} {
 	c := make(chan struct{})

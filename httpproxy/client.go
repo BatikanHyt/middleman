@@ -41,7 +41,7 @@ type origin struct {
 }
 
 func newClient(p *Proxy, conn net.Conn) *client {
-	l := &link{Conn: conn, stallTimeout: limit(p.config.StallTimeout, defaultStall)}
+	l := &link{Conn: conn, stallTimeout: p.config.StallTimeout}
 	c := &Conn{
 		ID:         p.connIDs.Add(1),
 		RemoteAddr: conn.RemoteAddr(),
@@ -72,7 +72,7 @@ func (c *client) serve() {
 		}
 	}
 	if conn, ok := c.link.Conn.(*tls.Conn); ok { // the listener uses TLS
-		ctx, cancel := withLimit(c.proxy.ctx, limit(c.proxy.config.HeadTimeout, defaultHead))
+		ctx, cancel := withLimit(c.proxy.ctx, c.proxy.config.HeadTimeout)
 		err := conn.HandshakeContext(ctx)
 		cancel()
 		if err != nil {
@@ -103,9 +103,8 @@ func (c *client) serveHTTP1() {
 
 func (c *client) readRequest() (*message.Request, error) {
 	config := &c.proxy.config
-	head := limit(config.HeadTimeout, defaultHead)
-	c.stream.onArrival = func() { c.stream.SetReadDeadline(deadline(head)) }
-	c.stream.SetReadDeadline(deadline(limit(config.IdleTimeout, defaultIdle)))
+	c.stream.onArrival = func() { c.stream.SetReadDeadline(deadline(config.HeadTimeout)) }
+	c.stream.SetReadDeadline(deadline(config.IdleTimeout))
 	req, err := c.reader.ReadRequest()
 	c.stream.onArrival = nil
 	c.stream.SetReadDeadline(time.Time{})
@@ -190,7 +189,7 @@ func (c *client) handle(req *message.Request) bool {
 
 // startBody runs before the first read of a request body.
 func (c *client) startBody() {
-	c.stream.limitReads(limit(c.proxy.config.StallTimeout, defaultStall))
+	c.stream.limitReads(c.proxy.config.StallTimeout)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.wantContinue {

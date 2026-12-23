@@ -150,11 +150,11 @@ func startsWithRequest(r *bufio.Reader) bool {
 }
 
 func (c *client) interceptTLS(t *Tunnel, inside *bufio.Reader) {
-	ctx, cancel := withLimit(c.proxy.ctx, limit(c.proxy.config.HeadTimeout, defaultHead))
+	ctx, cancel := withLimit(c.proxy.ctx, c.proxy.config.HeadTimeout)
 	defer cancel()
 
 	o := &origin{scheme: "https", host: withoutPort(t.Host, "443"), user: t.User}
-	conn := tls.Server(&bufferedConn{c.stream, inside}, &tls.Config{
+	conn := tls.Server(&bufferedLink{c.stream, inside}, &tls.Config{
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			o.serverName = hello.ServerName
 			name := hello.ServerName
@@ -290,11 +290,3 @@ func pipe(dst io.Writer, src io.Reader, change func([]byte) []byte) error {
 		}
 	}
 }
-
-// bufferedConn reads what is in a buffer first.
-type bufferedConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
-func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
