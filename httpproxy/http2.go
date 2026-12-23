@@ -250,7 +250,10 @@ func fromHTTPResponse(r *http.Response) *message.Response {
 	res := &message.Response{StatusCode: r.StatusCode}
 	res.Proto = "HTTP/2.0"
 	addHeader(&res.Header, r.Header)
-	if r.Body != http.NoBody {
+	// Go 1.26 has another value than http.NoBody here, but then also sets a length
+	// of 0 that the server did not send.
+	ended := r.Body == http.NoBody || r.ContentLength == 0 && r.Header.Get("Content-Length") == ""
+	if !ended {
 		res.Body = &watchedBody{r.Body, func() { addHeader(&res.Trailer, r.Trailer) }}
 	}
 	return res

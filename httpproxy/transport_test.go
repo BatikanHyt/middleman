@@ -509,13 +509,14 @@ func TestHTTP2AnswerWithoutBody(t *testing.T) {
 	trust(client, authority.Certificate(), true)
 	for _, path := range []string{"/", "/304"} {
 		req, _ := http.NewRequest("GET", server.URL+path, nil)
-		res, err := client.Transport.RoundTrip(req) // a Client hides http.NoBody
+		res, err := client.Transport.RoundTrip(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		if res.Body != http.NoBody || res.Header.Get("Grpc-Status") != "12" || res.Header["Content-Length"] != nil {
-			t.Errorf("%s: body %T, header %v", path, res.Body, res.Header)
+		// The length is unknown, -1, if the head did not end the response.
+		if res.ContentLength != 0 || res.Header.Get("Grpc-Status") != "12" || res.Header["Content-Length"] != nil {
+			t.Errorf("%s: length %d, header %v", path, res.ContentLength, res.Header)
 		}
 	}
 }
