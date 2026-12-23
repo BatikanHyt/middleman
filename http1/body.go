@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -357,14 +356,14 @@ func (b *body) foundBadChunk() error {
 }
 
 func (b *body) parseSize(text []byte) error {
-	digits := 0
-	for digits < len(text) && isHex(text[digits]) {
+	digits, size := 0, uint64(0)
+	for digits < len(text) && ascii.IsHex(text[digits]) {
+		size = size<<4 | hexValue(text[digits])
 		digits++
 	}
 	extension := bytes.TrimLeft(text[digits:], " \t")
 	b.overhead += len(text) - digits
-	size, err := strconv.ParseInt(string(text[:digits]), 16, 64)
-	if err != nil || digits > 16 {
+	if digits == 0 || digits > 16 || size > math.MaxInt64 {
 		return ErrBodyMalformed
 	}
 	if len(extension) > 0 && extension[0] != ';' || b.overhead > maxExtensions {
@@ -381,7 +380,7 @@ func (b *body) parseSize(text []byte) error {
 		return nil
 	}
 	b.state = inContent
-	b.remaining = size
+	b.remaining = int64(size)
 	return nil
 }
 
@@ -399,6 +398,10 @@ func (b *body) parseTrailer(text, line string) error {
 	return nil
 }
 
-func isHex(c byte) bool {
-	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+// hexValue returns the value of a digit for which ascii.IsHex is true.
+func hexValue(c byte) uint64 {
+	if c <= '9' {
+		return uint64(c - '0')
+	}
+	return uint64(c|0x20-'a') + 10 // in lower case
 }

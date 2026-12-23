@@ -73,7 +73,7 @@ func (m *Message) parseVersion(proto string) error {
 
 // parseHeader reads the header lines and the empty line after them.
 func (m *Message) parseHeader(lines string) {
-	m.Header.fields = make([]field, 0, min(strings.Count(lines, "\n"), 32))
+	m.Header.fields = make([]field, 0, min(strings.Count(lines, "\n"), 64))
 	for lines != "" {
 		line, rest := cutLine(lines)
 		text := m.trimEOL(line)
