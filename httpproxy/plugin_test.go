@@ -62,7 +62,7 @@ func TestContinueOnFailure(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, http2 %v", name, http2), func(t *testing.T) {
 				server := secure(t, http2)
 				authority := newCA(t)
-				p := New(Config{CA: authority, UpstreamTLS: trusting(server), Logger: slog.New(slog.DiscardHandler)})
+				p := New(Config{CA: authority, Transport: trusting(server), Logger: slog.New(slog.DiscardHandler)})
 				p.UseWith(skipFailures, pluginFunc(func(p *Proxy) {
 					p.OnRequest(func(ex *Exchange) error {
 						ex.Request.Method = "PUT"

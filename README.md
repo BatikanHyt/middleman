@@ -75,8 +75,14 @@ Keep the key secret. Whoever has it can read the traffic of every client that
 trusts the certificate.
 
 Applications that pin certificates refuse to be intercepted. Return `PassThrough`
-for them in `OnTunnel`. The proxy checks the certificates of servers;
-`Config.UpstreamTLS` changes how.
+for them in `OnTunnel`.
+
+The proxy checks the certificates of servers. To accept a private authority, or to
+send a client certificate, give it a `Transport` with other TLS settings:
+
+```go
+httpproxy.Config{CA: authority, Transport: &httpproxy.Transport{TLS: settings}}
+```
 
 ## Hooks
 
@@ -104,7 +110,7 @@ run at the same time, so protect the data that hooks share. A panic in a hook is
 logged and only ends its own exchange.
 
 `Body` is a stream. `ReadBody` and `DecodedBody` read all of it, up to a limit, and
-leave it in place for the next reader. `SetBody` replaces it.
+leave it in place for the next reader. A negative limit means no limit. `SetBody` replaces it.
 
 ## Plugins
 

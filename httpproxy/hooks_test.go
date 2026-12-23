@@ -25,7 +25,7 @@ func TestPanicFailsOneExchange(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		server := secure(t, http2)
 		authority := newCA(t)
-		p := New(Config{CA: authority, UpstreamTLS: trusting(server), Logger: quiet})
+		p := New(Config{CA: authority, Transport: trusting(server), Logger: quiet})
 		completed := make(chan error, 1)
 		p.OnRequest(func(ex *Exchange) error {
 			switch ex.Request.URL.Path {
@@ -129,7 +129,7 @@ func TestContextInOnComplete(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		server := secure(t, http2)
 		authority := newCA(t)
-		p := New(Config{CA: authority, UpstreamTLS: trusting(server)})
+		p := New(Config{CA: authority, Transport: trusting(server)})
 		reached, ended := make(chan error, 1), make(chan struct{})
 		p.OnComplete(func(ex *Exchange) {
 			reached <- ex.Context().Err()
@@ -171,7 +171,7 @@ func TestUnsendableResponse(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		server := secure(t, http2)
 		authority := newCA(t)
-		p := New(Config{CA: authority, UpstreamTLS: trusting(server), Logger: quiet().Logger})
+		p := New(Config{CA: authority, Transport: trusting(server), Logger: quiet().Logger})
 		p.OnResponse(func(ex *Exchange) error {
 			ex.Response.SetBody([]byte("hello"))
 			ex.Response.Header.Add("Content-Length", "5")

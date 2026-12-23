@@ -145,7 +145,7 @@ func TestSilentUpload(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		server := secure(t, http2)
 		authority := newCA(t)
-		p := New(Config{CA: authority, UpstreamTLS: trusting(server), StallTimeout: 200 * time.Millisecond})
+		p := New(Config{CA: authority, Transport: trusting(server), StallTimeout: 200 * time.Millisecond})
 		done := make(chan error, 1)
 		p.OnComplete(func(ex *Exchange) { done <- ex.Err })
 		_, client := start(t, p)
@@ -176,7 +176,7 @@ func TestSlowUpload(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		server := secure(t, http2)
 		authority := newCA(t)
-		p := New(Config{CA: authority, UpstreamTLS: trusting(server), StallTimeout: 300 * time.Millisecond})
+		p := New(Config{CA: authority, Transport: trusting(server), StallTimeout: 300 * time.Millisecond})
 		_, client := start(t, p)
 		trust(client, authority.Certificate(), http2)
 		body, upload := io.Pipe()
@@ -272,7 +272,7 @@ func TestNoLimits(t *testing.T) {
 		p := New(Config{
 			CA: authority, MaxHeadBytes: -1, HeadTimeout: -1, IdleTimeout: -1, StallTimeout: -1,
 			Transport: &Transport{
-				TLS: trusting(server), MaxHeadBytes: -1, DialTimeout: -1, IdleTimeout: -1, ResponseTimeout: -1, StallTimeout: -1,
+				TLS: trusting(server).TLS, MaxHeadBytes: -1, DialTimeout: -1, IdleTimeout: -1, ResponseTimeout: -1, StallTimeout: -1,
 			},
 		})
 		_, client := start(t, p)

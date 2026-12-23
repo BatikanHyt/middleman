@@ -22,10 +22,10 @@ var ErrClosed = errors.New("httpproxy: proxy closed")
 // A panic in a hook is logged and counts as an error of that hook. In OnTunnel
 // it means Reject. For plugins, PluginSettings can change what a failure does.
 type Proxy struct {
-	config    Config
-	transport RoundTripper
-	dialer    *Transport // opens tunnels; the same as transport if that is a *Transport
-	log       *slog.Logger
+	config       Config
+	transport    *Transport
+	roundTripper RoundTripper // the same as transport, unless the user has set another
+	log          *slog.Logger
 
 	hooks
 
@@ -44,19 +44,18 @@ type Proxy struct {
 // New returns a Proxy.
 func New(config Config) *Proxy {
 	p := &Proxy{
-		config:    config,
-		transport: config.Transport,
-		log:       config.Logger,
-		listeners: make(map[net.Listener]struct{}),
-		clients:   make(map[*Conn]struct{}),
-	}
-	if own, ok := config.Transport.(*Transport); ok {
-		p.dialer = own
-	} else {
-		p.dialer = &Transport{TLS: config.UpstreamTLS, AllowProblems: config.AllowProblems}
+		config:       config,
+		transport:    config.Transport,
+		roundTripper: config.RoundTripper,
+		log:          config.Logger,
+		listeners:    make(map[net.Listener]struct{}),
+		clients:      make(map[*Conn]struct{}),
 	}
 	if p.transport == nil {
-		p.transport = p.dialer
+		p.transport = &Transport{AllowProblems: config.AllowProblems}
+	}
+	if p.roundTripper == nil {
+		p.roundTripper = p.transport
 	}
 	if p.log == nil {
 		p.log = slog.New(slog.DiscardHandler)
@@ -174,7 +173,7 @@ func (p *Proxy) stop(end func(*Conn)) {
 // closeIdleUpstreams leaves a Transport of the user alone: others may use it.
 func (p *Proxy) closeIdleUpstreams() {
 	if p.config.Transport == nil {
-		p.dialer.CloseIdleConnections()
+		p.transport.CloseIdleConnections()
 	}
 }
 

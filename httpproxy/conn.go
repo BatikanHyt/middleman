@@ -22,11 +22,13 @@ type Conn struct {
 	http2 *http.Server // if the client uses HTTP/2
 }
 
-// BytesRead returns how many bytes the client has sent so far, including TLS.
+// BytesRead returns how many bytes the client has sent so far. TLS in a tunnel
+// counts as it is. If the listener removes TLS, only what was inside counts, and
+// nothing of HTTP/2.
 func (c *Conn) BytesRead() int64 { return c.link.read.Load() }
 
-// BytesWritten returns how many bytes were sent to the client so far, including
-// TLS.
+// BytesWritten returns how many bytes were sent to the client so far. They are
+// counted like those of BytesRead.
 func (c *Conn) BytesWritten() int64 { return c.link.written.Load() }
 
 // Set stores a value for the whole connection.

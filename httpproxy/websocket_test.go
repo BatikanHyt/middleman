@@ -34,7 +34,7 @@ func TestWebSocket(t *testing.T) {
 	defer server.Close()
 
 	for _, hooks := range []bool{false, true} {
-		p := New(Config{CA: newCA(t), UpstreamTLS: trusting(server)})
+		p := New(Config{CA: newCA(t), Transport: trusting(server)})
 		done := make(chan error, 1)
 		p.OnComplete(func(ex *Exchange) { done <- ex.Err })
 		if hooks {

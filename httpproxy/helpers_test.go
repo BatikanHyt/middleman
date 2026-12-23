@@ -108,10 +108,11 @@ func trust(client *http.Client, certificate *x509.Certificate, http2 bool) {
 	transport.ForceAttemptHTTP2 = http2
 }
 
-func trusting(server *httptest.Server) *tls.Config {
+// trusting returns a Transport that accepts the certificate of server.
+func trusting(server *httptest.Server) *Transport {
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	return &tls.Config{RootCAs: roots}
+	return &Transport{TLS: &tls.Config{RootCAs: roots}}
 }
 
 // connect opens a tunnel by hand.

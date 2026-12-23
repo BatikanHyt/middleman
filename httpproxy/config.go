@@ -2,7 +2,6 @@ package httpproxy
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net/url"
@@ -29,7 +28,8 @@ type Config struct {
 	// for byte, and lists what is wrong in Message.Problems. Connections that
 	// carried one are not used again. With any other problem, a request gets 400
 	// and a response becomes 502. That includes length headers that a hook made
-	// wrong. For security testing, use message.AllProblems.
+	// wrong. For security testing, use message.AllProblems. A Transport of your own
+	// has its own setting, which decides about responses.
 	AllowProblems []message.Problem
 
 	// Reverse makes the proxy a reverse proxy. For HTTPS, give Serve a listener
@@ -41,12 +41,16 @@ type Config struct {
 	// gets 407 and no request hook runs. See BasicAuth.
 	Authenticate func(*message.Request) (user string, err error)
 
-	// Transport sends the requests. The default is a Transport that uses
-	// UpstreamTLS and AllowProblems. Another type of RoundTripper is only
-	// contacted for requests, as with LazyConnect, and tunnels that are passed
-	// through do not use it.
-	Transport   RoundTripper
-	UpstreamTLS *tls.Config
+	// Transport opens all connections to servers and sends the requests. Set it to
+	// change the TLS settings or limits for servers, or which addresses can be
+	// reached. The default is a Transport with the AllowProblems above.
+	Transport *Transport
+
+	// RoundTripper sends the requests instead of Transport, if it is set. It can
+	// answer from a cache, or wrap a Transport. Servers are then only contacted
+	// for requests, as with LazyConnect. Tunnels that are passed through still use
+	// Transport, so set both to control all connections.
+	RoundTripper RoundTripper
 
 	// The limits below protect the proxy from clients that send too much or
 	// hold connections open. Zero means the default, and a negative value means

@@ -30,7 +30,7 @@ func (c slowClose) Close() error {
 func TestBrokenOffRequest(t *testing.T) {
 	t.Parallel()
 	server := secure(t, false)
-	transport := &Transport{TLS: trusting(server), Dial: func(ctx context.Context, address string) (net.Conn, error) {
+	transport := &Transport{TLS: trusting(server).TLS, Dial: func(ctx context.Context, address string) (net.Conn, error) {
 		conn, err := new(net.Dialer).DialContext(ctx, "tcp", address)
 		return slowClose{conn}, err
 	}}
@@ -83,7 +83,7 @@ func TestServerConnectionsShared(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	authority := newCA(t)
-	address, _ := start(t, New(Config{CA: authority, UpstreamTLS: trusting(server)}))
+	address, _ := start(t, New(Config{CA: authority, Transport: trusting(server)}))
 	for _, want := range []string{"HTTP/1.1", "HTTP/1.1", "HTTP/2.0", "HTTP/2.0", "HTTP/1.1"} {
 		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: address})}, Timeout: 5 * time.Second}
 		trust(client, authority.Certificate(), want == "HTTP/2.0")
@@ -150,7 +150,7 @@ func TestRequestTrailer(t *testing.T) {
 		server.StartTLS()
 		defer server.Close()
 		authority := newCA(t)
-		_, client := start(t, New(Config{CA: authority, UpstreamTLS: trusting(server), LazyConnect: true}))
+		_, client := start(t, New(Config{CA: authority, Transport: trusting(server), LazyConnect: true}))
 		trust(client, authority.Certificate(), tt.client2)
 		if tt.client2 {
 			client.Transport.(*http.Transport).Protocols = onlyHTTP2
@@ -189,7 +189,7 @@ func TestTrailerDuringHook(t *testing.T) {
 		body, upload := io.Pipe()
 		seen := make(chan string, 2)
 		authority := newCA(t)
-		p := New(Config{CA: authority, UpstreamTLS: trusting(server)})
+		p := New(Config{CA: authority, Transport: trusting(server)})
 		p.OnResponse(func(ex *Exchange) error {
 			upload.Close()
 			if sum := <-got; sum != "42" {
@@ -223,7 +223,7 @@ func TestCloseAfterRead(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	authority := newCA(t)
-	p := New(Config{CA: authority, UpstreamTLS: trusting(server)})
+	p := New(Config{CA: authority, Transport: trusting(server)})
 	closed := make(chan bool, 1)
 	p.OnRequest(func(ex *Exchange) error {
 		ex.Request.Body = &observedBody{ReadCloser: ex.Request.Body, closed: closed}
@@ -327,7 +327,7 @@ func TestRequestBodyClosed(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		server := secure(t, http2)
 		authority := newCA(t)
-		p := New(Config{CA: authority, UpstreamTLS: trusting(server), Logger: quiet().Logger})
+		p := New(Config{CA: authority, Transport: trusting(server), Logger: quiet().Logger})
 		closed := make(chan struct{}, 10)
 		p.OnRequest(func(ex *Exchange) error {
 			ex.Request.SetBodyStream(&closable{Reader: strings.NewReader("body"), onClose: func() { closed <- struct{}{} }})

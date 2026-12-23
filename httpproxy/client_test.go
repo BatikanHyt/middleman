@@ -82,7 +82,7 @@ func TestQuietStream(t *testing.T) {
 		defer server.Close()
 		authority := newCA(t)
 		p := New(Config{CA: authority, StallTimeout: 100 * time.Millisecond, Transport: &Transport{
-			TLS: trusting(server), ResponseTimeout: 100 * time.Millisecond, StallTimeout: 100 * time.Millisecond,
+			TLS: trusting(server).TLS, ResponseTimeout: 100 * time.Millisecond, StallTimeout: 100 * time.Millisecond,
 		}})
 		_, client := start(t, p)
 		trust(client, authority.Certificate(), http2)
@@ -103,7 +103,7 @@ func TestStalledClient(t *testing.T) {
 		server.StartTLS()
 		defer server.Close()
 		authority := newCA(t)
-		p := New(Config{CA: authority, UpstreamTLS: trusting(server), StallTimeout: 200 * time.Millisecond})
+		p := New(Config{CA: authority, Transport: trusting(server), StallTimeout: 200 * time.Millisecond})
 		done := make(chan error, 1)
 		p.OnComplete(func(ex *Exchange) { done <- ex.Err })
 		_, client := start(t, p)

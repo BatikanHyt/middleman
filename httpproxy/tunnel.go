@@ -59,7 +59,7 @@ func (c *client) handleConnect(req *message.Request, user string) {
 	case Reject:
 		c.answerAndClose(403, "The proxy does not allow this host.\n")
 	case PassThrough:
-		server, err := c.proxy.dialer.dialTCP(c.proxy.ctx, t.Host)
+		server, err := c.proxy.transport.dialTCP(c.proxy.ctx, t.Host)
 		if err != nil {
 			c.answerAndClose(502, "The proxy cannot connect to the server.\n")
 			c.proxy.tunnelFailed(t, err)
@@ -121,7 +121,7 @@ func (c *client) intercept(t *Tunnel) {
 		o := &origin{scheme: "http", host: withoutPort(t.Host, "80"), user: t.User}
 		c.proxy.clientOn(c.Conn, c.stream, inside, o).serveHTTP1()
 	default:
-		server, err := c.proxy.dialer.dialTCP(c.proxy.ctx, t.Host)
+		server, err := c.proxy.transport.dialTCP(c.proxy.ctx, t.Host)
 		if err != nil {
 			c.proxy.tunnelFailed(t, err)
 			return
@@ -198,15 +198,14 @@ func (p *Proxy) chooseProtocol(ctx context.Context, t *Tunnel, serverName string
 			fallback, protocols = "h2", []string{"h2"}
 		}
 	}
-	transport, ok := p.transport.(*Transport)
-	if !ok || p.config.LazyConnect {
+	if p.config.LazyConnect || p.config.RoundTripper != nil {
 		return fallback
 	}
 	to := route{"https", t.Host, serverName}
-	if protocol := transport.ready(to, protocols); protocol != "" {
+	if protocol := p.transport.ready(to, protocols); protocol != "" {
 		return protocol
 	}
-	protocol, err := transport.connect(ctx, to, protocols)
+	protocol, err := p.transport.connect(ctx, to, protocols)
 	if err != nil {
 		p.log.Warn("server unreachable", "host", t.Host, "err", err)
 		return fallback

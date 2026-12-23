@@ -2,7 +2,9 @@ package httpproxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,7 +34,7 @@ func TestIntercept(t *testing.T) {
 			t.Parallel()
 			server := secure(t, tt.server2)
 			authority := newCA(t)
-			p := New(Config{CA: authority, UpstreamTLS: trusting(server), LazyConnect: tt.lazy})
+			p := New(Config{CA: authority, Transport: trusting(server), LazyConnect: tt.lazy})
 			var url atomic.Value
 			p.OnRequest(func(ex *Exchange) error {
 				url.Store(ex.Request.URL.String())
@@ -64,7 +66,7 @@ func TestHTTP2ToHTTP1(t *testing.T) {
 	server := secure(t, true)
 	plain, _, _ := echo(t)
 	authority := newCA(t)
-	p := New(Config{CA: authority, UpstreamTLS: trusting(server)})
+	p := New(Config{CA: authority, Transport: trusting(server)})
 	p.OnRequest(func(ex *Exchange) error {
 		if ex.Request.URL.Path == "/mock" {
 			ex.Response = message.NewResponse(418, "tea")
@@ -151,7 +153,7 @@ func TestOtherProtocol(t *testing.T) {
 // A client may ask the proxy for an https URL without a tunnel.
 func TestHTTPSWithoutTunnel(t *testing.T) {
 	server := secure(t, false)
-	address, _ := start(t, New(Config{UpstreamTLS: trusting(server)}))
+	address, _ := start(t, New(Config{Transport: trusting(server)}))
 	conn, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +182,7 @@ func TestReverseTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := New(Config{Reverse: &Reverse{Target: target}, UpstreamTLS: trusting(server)})
+	p := New(Config{Reverse: &Reverse{Target: target}, Transport: trusting(server)})
 	go p.Serve(tls.NewListener(listener, &tls.Config{
 		GetCertificate: authority.GetCertificate,
 		NextProtos:     []string{"h2", "http/1.1"},
@@ -204,7 +206,7 @@ func TestTunnelError(t *testing.T) {
 		"server down":                    {PassThrough, "https://127.0.0.1:1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := New(Config{CA: newCA(t), UpstreamTLS: trusting(server)})
+			p := New(Config{CA: newCA(t), Transport: trusting(server)})
 			p.OnTunnel(func(*Tunnel) Action { return tt.action })
 			failed := make(chan string, 1)
 			p.OnTunnelError(func(tunnel *Tunnel, err error) {
@@ -224,5 +226,39 @@ func TestTunnelError(t *testing.T) {
 				t.Error("the hook did not run")
 			}
 		})
+	}
+}
+
+// answerer is a RoundTripper that needs no server.
+type answerer struct{}
+
+func (answerer) RoundTrip(context.Context, *message.Request) (*message.Response, error) {
+	return message.NewResponse(200, "cached"), nil
+}
+
+// With another RoundTripper, intercepted requests must not cause connections of
+// the Transport. Tunnels still need that, with its rules about addresses.
+func TestRoundTripper(t *testing.T) {
+	var dials atomic.Int64
+	authority := newCA(t)
+	p := New(Config{CA: authority, Logger: quiet().Logger, RoundTripper: answerer{}, Transport: &Transport{
+		Dial: func(context.Context, string) (net.Conn, error) {
+			dials.Add(1)
+			return nil, errors.New("not allowed")
+		},
+	}})
+	p.OnTunnel(func(t *Tunnel) Action {
+		if t.Host == "tunnel.example:443" {
+			return PassThrough
+		}
+		return Intercept
+	})
+	_, client := start(t, p)
+	trust(client, authority.Certificate(), true)
+	if _, body := do(t, client, "GET", "https://cached.example/", ""); body != "cached" || dials.Load() != 0 {
+		t.Errorf("body %q after %d connections", body, dials.Load())
+	}
+	if _, err := client.Get("https://tunnel.example/"); err == nil || dials.Load() != 1 {
+		t.Errorf("tunnel: %v after %d connections", err, dials.Load())
 	}
 }

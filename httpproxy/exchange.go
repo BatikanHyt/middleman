@@ -161,7 +161,7 @@ func (x *exchange) roundTrip() (err error) {
 		x.trailerTo(&sent.Trailer)
 		req, x.sent = &sent, &sent
 	}
-	x.Response, err = x.proxy.transport.RoundTrip(x.ctx, req)
+	x.Response, err = x.proxy.roundTripper.RoundTrip(x.ctx, req)
 	x.Request.Problems = req.Problems
 	x.noteBody()
 	return err
