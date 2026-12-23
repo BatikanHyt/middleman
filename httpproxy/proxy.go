@@ -86,7 +86,8 @@ func (p *Proxy) ListenAndServe(address string) error {
 }
 
 // Serve accepts client connections until Shutdown or Close, and then returns
-// ErrClosed. It closes the listener.
+// ErrClosed. It closes the listener. The number of clients has no limit, unless
+// the listener sets one.
 func (p *Proxy) Serve(listener net.Listener) error {
 	defer listener.Close()
 	if err := p.config.check(); err != nil {

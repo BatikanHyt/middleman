@@ -39,7 +39,8 @@ func (p *Proxy) OnComplete(hook func(*Exchange)) { p.onComplete = append(p.onCom
 func (p *Proxy) OnTunnel(hook func(*Tunnel) Action) { p.onTunnel = append(p.onTunnel, hook) }
 
 // OnTunnelData adds a hook that sees and can change the bytes of tunnels that
-// are passed through. It may run for both directions at the same time.
+// are passed through. It may run for both directions at the same time. A tunnel
+// has no limit for its size, or for how long it stays silent.
 func (p *Proxy) OnTunnelData(hook func(*Tunnel, *Chunk)) {
 	p.onTunnelData = append(p.onTunnelData, hook)
 }
@@ -53,7 +54,8 @@ func (p *Proxy) OnTunnelError(hook func(*Tunnel, error)) {
 
 // OnWebSocketMessage adds a hook that can change or drop WebSocket messages. The
 // Exchange is the one that opened the WebSocket. OnComplete runs when the
-// WebSocket closes.
+// WebSocket closes. A message over 32 MB ends the connection. How long a
+// WebSocket stays silent has no limit.
 func (p *Proxy) OnWebSocketMessage(hook func(*Exchange, *WebSocketMessage)) {
 	p.onWebSocketMessage = append(p.onWebSocketMessage, hook)
 }
