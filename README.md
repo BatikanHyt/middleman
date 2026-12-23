@@ -3,8 +3,9 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/batikanhyt/middleman.svg)](https://pkg.go.dev/github.com/batikanhyt/middleman)
 [![Test](https://github.com/BatikanHyt/middleman/actions/workflows/test.yml/badge.svg)](https://github.com/BatikanHyt/middleman/actions/workflows/test.yml)
 
-A Go library for building proxies that see, change, block and answer traffic. It
-is made for security tools, debugging and testing.
+A Go library for building man-in-the-middle (MITM) proxies that inspect, change,
+block and answer HTTP, HTTPS and WebSocket traffic. It is made for security tools,
+debugging and testing.
 
 - **Forward and reverse proxy** for HTTP/1.0, HTTP/1.1 and HTTP/2
 - **HTTPS interception** with your own certificate authority
@@ -19,6 +20,9 @@ is made for security tools, debugging and testing.
 ```
 go get github.com/batikanhyt/middleman
 ```
+
+There is no release yet. This installs the latest commit, and the API can still
+change.
 
 ## Quick start
 
