@@ -106,6 +106,18 @@ one, so a response hook can always look at the request.
 | `OnComplete` | when an exchange has ended | log it |
 | `OnClientDisconnect` | when a client has left | clean up |
 
+When the server has been contacted, `Server` has its address, TLS version and
+certificates, and how long connecting took. `Started`, `Sent` and `Answered` show
+where the rest of the time went:
+
+```go
+p.OnComplete(func(ex *httpproxy.Exchange) {
+	if s := ex.Server; s != nil {
+		log.Println(s.Addr, s.ConnectTime, s.Reused, ex.Answered.Sub(ex.Sent))
+	}
+})
+```
+
 A hook can be written in place, as above, or be a function with a name:
 `p.OnRequest(blockAds)`.
 

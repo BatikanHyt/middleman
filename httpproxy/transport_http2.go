@@ -13,9 +13,15 @@ import (
 	"github.com/batikanhyt/middleman/message"
 )
 
-func (t *Transport) newHTTP2(to route, conn net.Conn) (*http.ClientConn, error) {
+// http2Conn is one HTTP/2 connection to a server.
+type http2Conn struct {
+	*http.ClientConn
+	server Server
+}
+
+func (t *Transport) newHTTP2(to route, conn *serverConn) (*http2Conn, error) {
 	single := &http.Transport{
-		DialTLSContext:     func(context.Context, string, string) (net.Conn, error) { return conn, nil },
+		DialTLSContext:     func(context.Context, string, string) (net.Conn, error) { return conn.Conn, nil },
 		Protocols:          onlyHTTP2,
 		DisableCompression: true, // bodies stay as the server sent them
 		IdleConnTimeout:    t.idleTimeout(),
@@ -29,12 +35,12 @@ func (t *Transport) newHTTP2(to route, conn net.Conn) (*http.ClientConn, error) 
 		conn.Close()
 		return nil, err
 	}
-	return cc, nil
+	return &http2Conn{cc, conn.server}, nil
 }
 
 // closeAfterUse closes cc once its reserved request is done.
-func closeAfterUse(cc *http.ClientConn) {
-	cc.SetStateHook(func(cc *http.ClientConn) {
+func closeAfterUse(cc *http2Conn) {
+	cc.SetStateHook(func(*http.ClientConn) {
 		if cc.InFlight() == 0 {
 			cc.Close()
 		}
@@ -42,28 +48,28 @@ func closeAfterUse(cc *http.ClientConn) {
 }
 
 // addHTTP2 makes cc available for all requests until it ends.
-func (t *Transport) addHTTP2(to route, cc *http.ClientConn) {
+func (t *Transport) addHTTP2(to route, cc *http2Conn) {
 	t.keepHTTP2(to, cc)
-	cc.SetStateHook(func(cc *http.ClientConn) {
+	cc.SetStateHook(func(*http.ClientConn) {
 		if cc.Err() != nil {
 			t.dropHTTP2(to, cc)
 		}
 	})
 }
 
-func (t *Transport) keepHTTP2(to route, cc *http.ClientConn) {
+func (t *Transport) keepHTTP2(to route, cc *http2Conn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.http2 == nil {
-		t.http2 = make(map[route][]*http.ClientConn)
+		t.http2 = make(map[route][]*http2Conn)
 	}
 	t.http2[to] = append(t.http2[to], cc)
 }
 
-func (t *Transport) dropHTTP2(to route, cc *http.ClientConn) {
+func (t *Transport) dropHTTP2(to route, cc *http2Conn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	list := slices.DeleteFunc(t.http2[to], func(other *http.ClientConn) bool { return other == cc })
+	list := slices.DeleteFunc(t.http2[to], func(other *http2Conn) bool { return other == cc })
 	if len(list) == 0 {
 		delete(t.http2, to)
 	} else {
@@ -72,7 +78,7 @@ func (t *Transport) dropHTTP2(to route, cc *http.ClientConn) {
 }
 
 // reserveHTTP2 returns a connection with room for another request, or nil.
-func (t *Transport) reserveHTTP2(to route) *http.ClientConn {
+func (t *Transport) reserveHTTP2(to route) *http2Conn {
 	t.mu.Lock()
 	list := slices.Clone(t.http2[to])
 	t.mu.Unlock()
@@ -85,7 +91,7 @@ func (t *Transport) reserveHTTP2(to route) *http.ClientConn {
 }
 
 // sendHTTP2 sends r on a connection that has reserved room for it.
-func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*message.Response, error) {
+func sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Request) (*message.Response, error) {
 	req := &http.Request{
 		Method: r.Method,
 		URL:    r.URL,

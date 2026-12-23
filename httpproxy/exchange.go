@@ -3,6 +3,7 @@ package httpproxy
 import (
 	"context"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/batikanhyt/middleman/http1"
@@ -22,9 +23,15 @@ type Exchange struct {
 	// Response is nil until it arrives. A request hook can set it to answer the
 	// client without contacting the server.
 	Response *message.Response
+	// Server is the connection to the server. It is nil in request hooks, and if
+	// none was reached or needed.
+	Server *Server
+	User   string // from proxy authentication, or empty
+	Err    error  // why the exchange failed, or nil
+
 	Started  time.Time // when the request head had been read
-	User     string    // from proxy authentication, or empty
-	Err      error     // why the exchange failed, or nil
+	Sent     time.Time // when the request hooks were done, or zero if one has answered
+	Answered time.Time // when the head of the server's response had arrived, or zero
 
 	ctx  context.Context
 	data map[any]any
@@ -163,7 +170,13 @@ func (x *exchange) roundTrip() (err error) {
 		}
 		req, x.sent = &sent, &sent
 	}
-	x.Response, err = x.proxy.roundTripper.RoundTrip(x.ctx, req)
+	server := new(atomic.Pointer[Server])
+	x.Sent = time.Now()
+	x.Response, err = x.proxy.roundTripper.RoundTrip(context.WithValue(x.ctx, serverKey{}, server), req)
+	if err == nil {
+		x.Answered = time.Now()
+	}
+	x.Server = server.Load()
 	x.Request.Problems = req.Problems
 	x.noteBody()
 	return err

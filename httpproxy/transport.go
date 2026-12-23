@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
 	"slices"
 	"sync"
@@ -37,6 +36,9 @@ const (
 //
 // A RoundTripper must close the request body, also after an error. It may still
 // use the request after it has returned, so callers must not touch that again.
+//
+// A RoundTripper that wraps a Transport should pass ctx on to it, because that is
+// how Exchange.Server is filled in.
 //
 // A 101 response has a Body that is also an io.Writer. It is the connection to
 // the server, which now speaks the other protocol.
@@ -80,7 +82,7 @@ type Transport struct {
 	mu    sync.Mutex
 	idle  map[route][]*upstream // most recently used last
 	count int
-	http2 map[route][]*http.ClientConn // also those in use
+	http2 map[route][]*http2Conn // also those in use
 }
 
 // route is what a connection must have in common with a request to carry it.
@@ -94,6 +96,7 @@ func (r route) String() string { return r.scheme + "://" + r.address }
 // upstream is one HTTP/1 connection to a server.
 type upstream struct {
 	*link
+	server    Server
 	route     route
 	reader    *http1.Reader
 	stopWatch func()      // set while idle
@@ -160,6 +163,7 @@ func (t *Transport) sendIdle(ctx context.Context, to route, r *message.Request) 
 	}
 	if usesHTTP2(to, r) {
 		if cc := t.reserveHTTP2(to); cc != nil {
+			noteReused(ctx, cc.server)
 			res, err := sendHTTP2(ctx, cc, r)
 			if err == nil || cc.Err() == nil || ctx.Err() != nil || !repeatable(r) {
 				return res, true, err
@@ -167,6 +171,7 @@ func (t *Transport) sendIdle(ctx context.Context, to route, r *message.Request) 
 		}
 	}
 	if u := t.take(to, clientConn(ctx)); u != nil {
+		noteReused(ctx, u.server)
 		before := u.read.Load()
 		res, err := t.send(ctx, u, r)
 		if err == nil || u.read.Load() != before || ctx.Err() != nil || !repeatable(r) {
@@ -182,12 +187,12 @@ func (t *Transport) sendNew(ctx context.Context, to route, r *message.Request) (
 	if usesHTTP2(to, r) {
 		protocols = []string{"h2", "http/1.1"}
 	}
-	conn, protocol, err := t.dial(ctx, to, protocols)
+	conn, err := t.dial(ctx, to, protocols)
 	if err != nil {
 		closeBody(r)
 		return nil, err
 	}
-	if protocol == "h2" {
+	if conn.protocol() == "h2" {
 		cc, err := t.newHTTP2(to, conn)
 		if err != nil {
 			closeBody(r)
@@ -212,7 +217,7 @@ func (t *Transport) ready(to route, protocols []string) string {
 	wantsHTTP2 := slices.Contains(protocols, "h2")
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if wantsHTTP2 && slices.ContainsFunc(t.http2[to], func(cc *http.ClientConn) bool { return cc.Available() > 0 }) {
+	if wantsHTTP2 && slices.ContainsFunc(t.http2[to], func(cc *http2Conn) bool { return cc.Available() > 0 }) {
 		return "h2"
 	}
 	if slices.ContainsFunc(t.idle[to], func(u *upstream) bool {
@@ -225,16 +230,16 @@ func (t *Transport) ready(to route, protocols []string) string {
 
 // connect opens a connection for later requests and returns its protocol.
 func (t *Transport) connect(ctx context.Context, to route, protocols []string) (string, error) {
-	conn, protocol, err := t.dial(ctx, to, protocols)
+	conn, err := t.dial(ctx, to, protocols)
 	if err != nil {
 		return "", err
 	}
-	if protocol == "h2" {
+	if conn.protocol() == "h2" {
 		cc, err := t.newHTTP2(to, conn)
 		if err == nil {
 			t.addHTTP2(to, cc)
 		}
-		return protocol, err
+		return "h2", err
 	}
 	u := t.newUpstream(to, conn)
 	u.refusedHTTP2 = slices.Contains(protocols, "h2")
@@ -306,13 +311,44 @@ func (t *Transport) dialTCP(ctx context.Context, address string) (net.Conn, erro
 	return &link{Conn: conn, stallTimeout: t.stallTimeout()}, nil
 }
 
-// dial connects to a server, for https with TLS. The protocol is one of
-// protocols, or empty if the server did not choose.
-func (t *Transport) dial(ctx context.Context, to route, protocols []string) (net.Conn, string, error) {
-	conn, err := t.dialTCP(ctx, to.address)
-	if err != nil || to.scheme != "https" {
-		return conn, "", err
+// serverConn is a new connection to a server.
+type serverConn struct {
+	net.Conn
+	server Server
+}
+
+// protocol returns the one that the server chose in the TLS handshake, or "".
+func (c *serverConn) protocol() string {
+	if c.server.TLS == nil {
+		return ""
 	}
+	return c.server.TLS.NegotiatedProtocol
+}
+
+// dial connects to a server, for https with TLS. It offers the server protocols.
+func (t *Transport) dial(ctx context.Context, to route, protocols []string) (*serverConn, error) {
+	noteServer(ctx, nil) // an idle connection may have failed before
+	started := time.Now()
+	conn, err := t.dialTCP(ctx, to.address)
+	if err != nil {
+		return nil, err
+	}
+	server := Server{Addr: conn.RemoteAddr(), ConnectTime: time.Since(started)}
+	if to.scheme == "https" {
+		started = time.Now()
+		secure, err := t.handshake(ctx, to, conn, protocols)
+		if err != nil {
+			noteServer(ctx, &server)
+			return nil, err
+		}
+		state := secure.ConnectionState()
+		conn, server.TLS, server.TLSTime = secure, &state, time.Since(started)
+	}
+	noteServer(ctx, &server)
+	return &serverConn{conn, server}, nil
+}
+
+func (t *Transport) handshake(ctx context.Context, to route, conn net.Conn, protocols []string) (*tls.Conn, error) {
 	config := &tls.Config{}
 	if t.TLS != nil {
 		config = t.TLS.Clone()
@@ -326,15 +362,15 @@ func (t *Transport) dial(ctx context.Context, to route, protocols []string) (net
 	defer cancel()
 	if err := secure.HandshakeContext(ctx); err != nil {
 		conn.Close()
-		return nil, "", fmt.Errorf("httpproxy: TLS with %s: %w", to.address, err)
+		return nil, fmt.Errorf("httpproxy: TLS with %s: %w", to.address, err)
 	}
-	return secure, secure.ConnectionState().NegotiatedProtocol, nil
+	return secure, nil
 }
 
-func (t *Transport) newUpstream(to route, conn net.Conn) *upstream {
-	l := &link{Conn: conn}
+func (t *Transport) newUpstream(to route, conn *serverConn) *upstream {
+	l := &link{Conn: conn.Conn}
 	reader := http1.NewReader(l, http1.Options{MaxHeadBytes: t.MaxHeadBytes, AllowProblems: t.AllowProblems})
-	return &upstream{link: l, route: to, reader: reader}
+	return &upstream{link: l, server: conn.server, route: to, reader: reader}
 }
 
 // send writes the request and reads the response head. From then on, the end of

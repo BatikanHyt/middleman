@@ -26,12 +26,12 @@ func (t *Transport) SendRaw(ctx context.Context, target *url.URL, data []byte) (
 	if err != nil {
 		return nil, err
 	}
-	conn, _, err := t.dial(ctx, to, []string{"http/1.1"})
+	conn, err := t.dial(ctx, to, []string{"http/1.1"})
 	if err != nil {
 		return nil, err
 	}
 	c := &RawConn{
-		conn:   conn,
+		conn:   conn.Conn,
 		reader: http1.NewReader(conn, http1.Options{AllowProblems: message.AllProblems()}),
 		stop:   context.AfterFunc(ctx, func() { conn.Close() }),
 	}
