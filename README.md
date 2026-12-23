@@ -1,0 +1,148 @@
+# middleman
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/batikanhyt/middleman.svg)](https://pkg.go.dev/github.com/batikanhyt/middleman)
+[![Test](https://github.com/BatikanHyt/middleman/actions/workflows/test.yml/badge.svg)](https://github.com/BatikanHyt/middleman/actions/workflows/test.yml)
+
+A Go library for building proxies that see, change, block and answer traffic. It
+is made for security tools, debugging and testing.
+
+- **Forward and reverse proxy** for HTTP/1.0, HTTP/1.1 and HTTP/2
+- **HTTPS interception** with your own certificate authority
+- **WebSocket** messages, and the raw bytes of other tunnels
+- **Exact:** HTTP/1 messages pass byte for byte unless you change them
+- **Streaming:** bodies are not kept in memory unless you ask for them
+- **Malformed and raw requests** for security testing
+- **No dependencies** outside the standard library
+
+## Install
+
+```
+go get github.com/batikanhyt/middleman
+```
+
+## Quick start
+
+This proxy blocks one host and logs everything else:
+
+```go
+package main
+
+import (
+	"log"
+
+	"github.com/batikanhyt/middleman"
+	"github.com/batikanhyt/middleman/message"
+)
+
+func main() {
+	p := middleman.New(middleman.Config{})
+
+	p.OnRequest(func(ex *middleman.Exchange) error {
+		if ex.Request.URL.Hostname() == "ads.example" {
+			ex.Response = message.NewResponse(403, "blocked\n")
+		}
+		return nil
+	})
+	p.OnComplete(func(ex *middleman.Exchange) {
+		log.Println(ex.Request.Method, ex.Request.URL, ex.Response.StatusCode)
+	})
+
+	log.Fatal(p.ListenAndServe("127.0.0.1:8080"))
+}
+```
+
+```
+curl -x http://127.0.0.1:8080 http://example.com/
+```
+
+## HTTPS
+
+Give the proxy a certificate authority that its clients trust:
+
+```go
+authority, err := ca.LoadOrCreate("ca.pem", "ca.key")
+if err != nil {
+	log.Fatal(err)
+}
+p := middleman.New(middleman.Config{CA: authority})
+```
+
+```
+curl --cacert ca.pem -x http://127.0.0.1:8080 https://example.com/
+```
+
+Keep the key secret. Whoever has it can read the traffic of every client that
+trusts the certificate.
+
+Applications that pin certificates refuse to be intercepted. Return `PassThrough`
+for them in `OnTunnel`. The proxy checks the certificates of servers;
+`Config.UpstreamTLS` changes how.
+
+## Hooks
+
+An `Exchange` is one request and its response. All hooks of a request get the same
+one, so a response hook can always look at the request.
+
+| Hook | Runs | Can |
+| --- | --- | --- |
+| `OnClientConnect` | when a client connects | refuse it |
+| `OnTunnel` | when a client opens a tunnel, as for HTTPS | intercept, pass through or reject it |
+| `OnRequest` | before the request is sent | change it, or answer it by setting `Response` |
+| `OnResponse` | before the response is sent to the client | change it |
+| `OnWebSocketMessage` | for each message | change or drop it |
+| `OnTunnelData` | for bytes of a tunnel that is passed through | change them |
+| `OnTunnelError` | when a tunnel fails, as when a client rejects the certificate | log it |
+| `OnError` | when an exchange fails | set another error response |
+| `OnComplete` | when an exchange has ended | log it |
+| `OnClientDisconnect` | when a client has left | clean up |
+
+Hooks of one exchange run one after the other, and may block. Different exchanges
+run at the same time, so protect the data that hooks share. A panic in a hook is
+logged and only ends its own exchange.
+
+`Body` is a stream. `ReadBody` and `DecodedBody` read all of it, up to a limit, and
+leave it in place for the next reader. `SetBody` replaces it.
+
+## Security testing
+
+- `Config.AllowMalformed` lets broken HTTP/1 messages through and lists what is
+  wrong in `Problems`. By default they are refused, because two programs that read
+  a message differently can be tricked into mixing up requests.
+- `Transport.SendRaw` sends exactly the bytes that you give it.
+
+## Timeouts and size limits
+
+Every wait has a limit, so that a silent server or client cannot hold a connection
+forever. A negative stall or response timeout turns that limit off.
+
+| Setting | Default | Limits |
+| --- | --- | --- |
+| `Config.MaxHeadBytes` | 256 KB | the first line and all header fields of a request |
+| `Config.HeadTimeout` | 30 s | receiving them |
+| `Config.IdleTimeout` | 90 s | the wait for the next request of a client |
+| `Config.StallTimeout` | 5 min | how long a client may take no data |
+| `Transport.DialTimeout` | 10 s | connecting to a server |
+| `Transport.ResponseTimeout` | 5 min | the wait for a response to start |
+| `Transport.StallTimeout` | 5 min | how long a server may take no data |
+
+To limit the number of clients, give `Serve` a listener such as
+`netutil.LimitListener` from `golang.org/x/net`. To go through another proxy or
+block addresses, set `Transport.Dial`.
+
+## Examples
+
+| Example | Shows |
+| --- | --- |
+| [forward](examples/forward/main.go) | how to change and log plain HTTP |
+| [intercept](examples/intercept/main.go) | how to look inside HTTPS |
+| [reverse](examples/reverse/main.go) | how to stand in front of one server |
+| [repeater](examples/repeater/main.go) | how to send a file as a raw request |
+
+## Security
+
+Only intercept traffic that you are authorized to intercept. To report a
+vulnerability, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
