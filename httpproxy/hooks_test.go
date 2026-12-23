@@ -88,3 +88,33 @@ func TestPanicEndsTunnel(t *testing.T) {
 		t.Error("the tunnel works")
 	}
 }
+
+// tag is a plugin that adds its name to requests and responses.
+type tag string
+
+func (name tag) Register(p *Proxy) {
+	p.OnRequest(func(ex *Exchange) error {
+		ex.Request.Header.Set("X-Test", ex.Request.Header.Get("X-Test")+string(name))
+		return nil
+	})
+	p.OnResponse(func(ex *Exchange) error {
+		ex.Response.Header.Set("Tags", ex.Response.Header.Get("Tags")+string(name))
+		return nil
+	})
+}
+
+// Plugins build on what earlier ones did, so none may be lost or run out of order.
+func TestPluginsRunInOrder(t *testing.T) {
+	server, _, _ := echo(t)
+	p := New(Config{})
+	p.Use(tag("a"), tag("b"))
+	p.Use(tag("c"))
+	_, client := start(t, p)
+	res, _ := do(t, client, "GET", server.URL, "")
+	if got := res.Header.Get("Got"); !strings.HasSuffix(got, " abc") {
+		t.Errorf("the server got %q", got)
+	}
+	if got := res.Header.Get("Tags"); got != "abc" {
+		t.Errorf("the client got %q", got)
+	}
+}

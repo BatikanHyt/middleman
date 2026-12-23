@@ -103,6 +103,34 @@ logged and only ends its own exchange.
 `Body` is a stream. `ReadBody` and `DecodedBody` read all of it, up to a limit, and
 leave it in place for the next reader. `SetBody` replaces it.
 
+## Plugins
+
+A plugin is a group of hooks in one Go type. Anyone can write one in their own
+module, with its own dependencies, such as a database driver:
+
+```go
+type AddHeader struct{ Name, Value string }
+
+func (a AddHeader) Register(p *httpproxy.Proxy) {
+	p.OnResponse(func(ex *httpproxy.Exchange) error {
+		ex.Response.Header.Set(a.Name, a.Value)
+		return nil
+	})
+}
+```
+
+Add plugins before the proxy starts. Their hooks run in this order:
+
+```go
+p.Use(AddHeader{"X-Team", "blue"}, otherPlugin)
+```
+
+If a request hook sets `Response`, later request hooks are skipped. To log whole
+exchanges, use `OnComplete`: it has the request, the response and any error.
+
+A plugin sees all traffic of the proxy, passwords included. Only use plugins that
+you trust.
+
 ## Security testing
 
 - `Config.AllowMalformed` lets broken HTTP/1 messages through and lists what is
@@ -146,6 +174,7 @@ block addresses, set `Transport.Dial`.
 | [intercept](examples/intercept/main.go) | how to look inside HTTPS |
 | [reverse](examples/reverse/main.go) | how to stand in front of one server |
 | [repeater](examples/repeater/main.go) | how to send a file as a raw request |
+| [plugin](examples/plugin/main.go) | how to write and use a plugin |
 
 ## Security
 
