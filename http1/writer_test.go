@@ -1,0 +1,123 @@
+package http1
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/batikanhyt/middleman/message"
+)
+
+const chunkedRequest = "POST / HTTP/1.1\r\nhOST:  h\r\nTransfer-Encoding: chunked\r\nA: 1\r\n\r\n"
+
+// send reads a request, changes it and writes it.
+func send(t *testing.T, input string, edit func(*message.Request)) (string, error) {
+	t.Helper()
+	req, err := NewReader(strings.NewReader(input), Options{AllowMalformed: true}).ReadRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(req)
+	var out bytes.Buffer
+	err = WriteRequest(&out, req, false)
+	return out.String(), err
+}
+
+func TestWriteExact(t *testing.T) {
+	bodies := map[framing]string{fixedLength: "hello", chunked: chunkedHello, untilClose: "hello"}
+	for _, tt := range framingTests {
+		request := "POST / HTTP/1.1\r\nHost : h\n" + tt.header + "\r\n" + bodies[tt.request]
+		if got, err := send(t, request, func(*message.Request) {}); err != nil || got != request {
+			t.Errorf("got %q, %v, want %q", got, err, request)
+		}
+		response := "HTTP/1.1 200\r\n" + tt.header + "\r\n" + bodies[tt.response]
+		res, err := NewReader(strings.NewReader(response), Options{AllowMalformed: true}).ReadResponse("GET")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := WriteResponse(&out, res, "GET"); err != nil || out.String() != response {
+			t.Errorf("got %q, %v, want %q", out.String(), err, response)
+		}
+	}
+}
+
+func TestWriteEdited(t *testing.T) {
+	const head = "POST / HTTP/1.1\r\nhOST:  h\r\n"
+	for name, tt := range map[string]struct {
+		edit func(*message.Request)
+		want string
+	}{
+		"one header": {
+			func(r *message.Request) { r.Header.Set("a", "2") },
+			head + "Transfer-Encoding: chunked\r\nA: 2\r\n\r\n" + chunkedHello,
+		},
+		"body was read": {
+			func(r *message.Request) { r.ReadBody(10) },
+			chunkedRequest + "5\r\nhello\r\n0\r\nT: 1\r\n\r\n",
+		},
+		"new body": {
+			func(r *message.Request) { r.SetBody([]byte("new")) },
+			head + "A: 1\r\nContent-Length: 3\r\n\r\nnew",
+		},
+		"new length header": { // relaying the chunks would break the framing
+			func(r *message.Request) { r.Header.Del("Transfer-Encoding"); r.Header.Set("Content-Length", "5") },
+			head + "A: 1\r\nContent-Length: 5\r\n\r\nhello",
+		},
+	} {
+		if got, err := send(t, chunkedRequest+chunkedHello, tt.edit); err != nil || got != tt.want {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, tt.want)
+		}
+	}
+}
+
+func TestWriteWrongLength(t *testing.T) {
+	for _, length := range []string{"4", "6", ""} {
+		_, err := send(t, chunkedRequest+chunkedHello, func(r *message.Request) {
+			r.Header.Del("Transfer-Encoding")
+			if length != "" {
+				r.Header.Set("Content-Length", length)
+			}
+		})
+		if !errors.Is(err, ErrBodyLength) {
+			t.Errorf("length %q: got %v", length, err)
+		}
+	}
+}
+
+func TestWriteInvalidHeader(t *testing.T) {
+	got, err := send(t, chunkedRequest+chunkedHello, func(r *message.Request) { r.Header.Set("A", "1\r\nB: 2") })
+	if !errors.Is(err, message.ErrInvalidField) || got != "" {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+// Each piece must reach the server before the client sends the next one.
+func TestWriteStreams(t *testing.T) {
+	for name, edit := range map[string]func(*message.Request){
+		"relayed": func(*message.Request) {},
+		"wrapped": func(r *message.Request) { r.Body = struct{ io.ReadCloser }{r.Body} },
+	} {
+		client, fromClient := io.Pipe()
+		server, toServer := io.Pipe()
+		go func() {
+			fromClient.Write([]byte(chunkedRequest))
+		}()
+		req, err := NewReader(client, Options{}).ReadRequest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(req)
+		go func() { toServer.CloseWithError(WriteRequest(toServer, req, false)) }()
+		io.ReadFull(server, make([]byte, len(chunkedRequest)))
+		for _, piece := range []string{"1\r\na\r\n", "1\r\nb\r\n", "0\r\n\r\n"} {
+			go fromClient.Write([]byte(piece))
+			got := make([]byte, len(piece))
+			if _, err := io.ReadFull(server, got); err != nil || string(got) != piece {
+				t.Errorf("%s: got %q, %v, want %q", name, got, err, piece)
+			}
+		}
+	}
+}
