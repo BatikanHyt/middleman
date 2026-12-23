@@ -28,7 +28,8 @@ type Exchange struct {
 }
 
 // Context is cancelled when the client disconnects, the exchange ends or the
-// proxy closes. A hook that waits for something should also wait for this.
+// proxy closes. A hook that waits for something should also wait for this. In
+// OnComplete it is a new one, which is still usable after the client has left.
 func (ex *Exchange) Context() context.Context { return ex.ctx }
 
 // Set stores a value for later hooks of this exchange.
@@ -131,6 +132,12 @@ func (x *exchange) responseHooks() error {
 }
 
 func (x *exchange) complete() {
+	if len(x.proxy.onComplete) == 0 {
+		return
+	}
+	var cancel context.CancelFunc
+	x.ctx, cancel = context.WithCancel(x.proxy.ctx)
+	defer cancel()
 	for _, hook := range x.proxy.onComplete {
 		x.proxy.catch(func() error { hook(x.Exchange); return nil })
 	}

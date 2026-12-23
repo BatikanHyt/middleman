@@ -31,7 +31,9 @@ func (p *Proxy) OnResponse(hook func(*Exchange) error) { p.onResponse = append(p
 func (p *Proxy) OnError(hook func(*Exchange, error)) { p.onError = append(p.onError, hook) }
 
 // OnComplete adds a hook that runs once at the end of every exchange, after the
-// response body was sent, failed or was abandoned.
+// response body was sent, failed or was abandoned. Keep it short: an HTTP/1
+// client cannot send its next request before it returns, and an HTTP/2 client
+// does not see the end of the response.
 func (p *Proxy) OnComplete(hook func(*Exchange)) { p.onComplete = append(p.onComplete, hook) }
 
 // OnTunnel adds a hook that decides what happens to a tunnel, which clients open

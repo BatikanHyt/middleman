@@ -118,3 +118,28 @@ func TestPluginsRunInOrder(t *testing.T) {
 		t.Errorf("the client got %q", got)
 	}
 }
+
+// Loggers save to a database in OnComplete and give it the context, so that must
+// not be cancelled yet. Close must still be able to end them.
+func TestContextInOnComplete(t *testing.T) {
+	t.Parallel()
+	for _, http2 := range []bool{false, true} {
+		server := secure(t, http2)
+		authority := newCA(t)
+		p := New(Config{CA: authority, UpstreamTLS: trusting(server)})
+		reached, ended := make(chan error, 1), make(chan struct{})
+		p.OnComplete(func(ex *Exchange) {
+			reached <- ex.Context().Err()
+			<-ex.Context().Done()
+			close(ended)
+		})
+		_, client := start(t, p)
+		trust(client, authority.Certificate(), http2)
+		go client.Get(server.URL) // with HTTP/2 it only ends after the hook
+		if err := <-reached; err != nil {
+			t.Errorf("http2 %v: %v", http2, err)
+		}
+		p.Close()
+		<-ended
+	}
+}
