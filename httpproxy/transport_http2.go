@@ -121,10 +121,14 @@ func (b *sentBody) Read(p []byte) (n int, err error) {
 		n, err = b.ReadCloser.Read(p)
 		return err
 	})
-	if err == io.EOF {
-		for name := range b.to {
-			b.to[name] = b.from.Values(name)
+	if err == io.EOF && b.from != nil {
+		for name, value := range b.from.All() {
+			name = http.CanonicalHeaderKey(name)
+			if _, announced := b.to[name]; announced {
+				b.to[name] = append(b.to[name], value)
+			}
 		}
+		b.from = nil
 	}
 	return n, err
 }

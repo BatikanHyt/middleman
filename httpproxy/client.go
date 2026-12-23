@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +50,7 @@ func newClient(p *Proxy, conn net.Conn) *client {
 
 // clientOn makes a client that reads from r, which reads from stream.
 func (p *Proxy) clientOn(c *Conn, stream *link, r io.Reader, o *origin) *client {
-	options := http1.Options{MaxHeadBytes: p.config.MaxHeadBytes, AllowMalformed: p.config.AllowMalformed}
+	options := http1.Options{MaxHeadBytes: p.config.maxHead(), AllowMalformed: p.config.AllowMalformed}
 	return &client{Conn: c, proxy: p, stream: stream, reader: http1.NewReader(r, options), origin: o}
 }
 
@@ -157,8 +156,9 @@ func (c *client) handle(req *message.Request) bool {
 		keepAlive: keepsAlive(&req.Message) && len(req.Problems) == 0,
 	}
 	c.wantContinue = req.Body != nil && ascii.EqualFold(req.Header.Get("Expect"), "100-continue")
-	c.reader.OnBody(c.sendContinue, func(complete bool) {
+	c.reader.OnBody(c.startBody, func(complete bool) {
 		if complete {
+			c.stream.limitReads(0)
 			close(bodyRead)
 		}
 	})
@@ -173,6 +173,7 @@ func (c *client) handle(req *message.Request) bool {
 	sent := x.run(out)
 	if out.upgraded != nil {
 		stopWatch()
+		c.stream.limitReads(0) // a WebSocket may be silent
 		x.Err = c.relayWebSocket(x.Exchange, out.upgraded)
 		cancel()
 	} else {
@@ -183,7 +184,9 @@ func (c *client) handle(req *message.Request) bool {
 	return sent && out.keepAlive
 }
 
-func (c *client) sendContinue() {
+// startBody runs before the first read of a request body.
+func (c *client) startBody() {
+	c.stream.limitReads(limit(c.proxy.config.StallTimeout, defaultStall))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.wantContinue {
@@ -351,15 +354,11 @@ func (r *Reverse) direct(ex *Exchange) {
 		req.Header.Set("Host", r.Target.Host)
 	}
 
-	var forged []string
-	for name := range req.Header.All() {
-		if lower := strings.ToLower(name); lower == "forwarded" || strings.HasPrefix(lower, "x-forwarded-") {
-			forged = append(forged, name)
-		}
-	}
-	for _, name := range slices.Compact(forged) {
-		req.Header.Del(name)
-	}
+	req.Header.DeleteFunc(func(name, _ string) bool {
+		// Some servers read X_Forwarded_For as X-Forwarded-For.
+		name = strings.ReplaceAll(strings.ToLower(name), "_", "-")
+		return name == "forwarded" || strings.HasPrefix(name, "x-forwarded-")
+	})
 	if r.SetForwarded {
 		client := ex.Conn.RemoteAddr.String()
 		if ip, _, err := net.SplitHostPort(client); err == nil {

@@ -348,8 +348,7 @@ func (b *body) parseSize(text []byte) error {
 
 func (b *body) parseTrailer(text, line string) error {
 	name, value, found := strings.Cut(text, ":")
-	valid := found && name != "" && !strings.ContainsAny(name, " \t")
-	if !valid && !b.lenient {
+	if !b.lenient && (!found || !ascii.IsToken(name)) {
 		return ErrBodyMalformed
 	}
 	if !found {

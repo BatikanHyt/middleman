@@ -83,6 +83,11 @@ func (h *Header) Del(name string) {
 	})
 }
 
+// DeleteFunc removes the fields for which del returns true.
+func (h *Header) DeleteFunc(del func(name, value string) bool) {
+	h.fields = slices.DeleteFunc(h.fields, func(f field) bool { return del(f.name, f.value) })
+}
+
 // Len returns the number of fields.
 func (h *Header) Len() int { return len(h.fields) }
 

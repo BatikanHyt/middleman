@@ -9,10 +9,12 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/batikanhyt/middleman/http1"
 	"github.com/batikanhyt/middleman/message"
 )
 
@@ -37,7 +39,7 @@ func (c *client) serveHTTP2(conn *tls.Conn) {
 		}),
 		Protocols:      onlyHTTP2,
 		IdleTimeout:    orDefault(c.proxy.config.IdleTimeout, 90*time.Second),
-		MaxHeaderBytes: c.proxy.config.MaxHeadBytes,
+		MaxHeaderBytes: c.proxy.config.maxHead(),
 		HTTP2:          &http.HTTP2Config{WriteByteTimeout: limit(c.proxy.config.StallTimeout, defaultStall)},
 		BaseContext:    func(net.Listener) context.Context { return c.proxy.ctx },
 		ErrorLog:       log.New(io.Discard, "", 0),
@@ -86,10 +88,20 @@ func (l *oneConn) Close() error {
 func (l *oneConn) Addr() net.Addr { return l.conn.LocalAddr() }
 
 func (c *client) handleHTTP2(w http.ResponseWriter, r *http.Request) {
+	if stall := limit(c.proxy.config.StallTimeout, defaultStall); stall > 0 {
+		r.Body = &stallingBody{r.Body, http.NewResponseController(w), stall}
+	}
 	req := fromHTTPRequest(r)
 	x := c.newExchange(req)
 	out := &http2Answer{w: w, x: x}
-	user, refusal := c.authorize(req)
+	var user string
+	var refusal *message.Response
+	if len(req.Problems) > 0 && !c.proxy.config.AllowMalformed {
+		err := &http1.MalformedError{Problems: req.Problems}
+		refusal = message.NewResponse(400, err.Error()+"\n")
+	} else {
+		user, refusal = c.authorize(req)
+	}
 	if refusal == nil {
 		refusal = c.direct(x.Exchange)
 	}
@@ -175,6 +187,22 @@ func fromHTTPRequest(r *http.Request) *message.Request {
 	req := &message.Request{Method: r.Method, URL: &target}
 	req.Proto = "HTTP/2.0"
 	req.Header.Add("Host", r.Host)
+
+	// HTTP/1 servers may read these in different ways, and net/http lets them
+	// pass.
+	others := slices.DeleteFunc(r.Header["Host"], func(host string) bool { return host == r.Host })
+	if len(others) > 0 {
+		req.AddProblem(message.DuplicateHost)
+		r.Header["Host"] = others
+	} else {
+		delete(r.Header, "Host")
+	}
+	for _, length := range r.Header["Content-Length"] {
+		if _, err := strconv.ParseUint(length, 10, 63); err != nil {
+			req.AddProblem(message.BadLength)
+		}
+	}
+
 	addHeader(&req.Header, r.Header)
 	if len(r.Trailer) > 0 { // net/http has moved the announcement there
 		req.Header.Add("Trailer", strings.Join(slices.Sorted(maps.Keys(r.Trailer)), ", "))
@@ -210,6 +238,19 @@ func (b *trailerBody) Read(p []byte) (int, error) {
 		b.from = nil
 	}
 	return n, err
+}
+
+// stallingBody limits how long each read waits for the client.
+type stallingBody struct {
+	io.ReadCloser
+	control *http.ResponseController
+	timeout time.Duration
+}
+
+func (b *stallingBody) Read(p []byte) (int, error) {
+	b.control.SetReadDeadline(time.Now().Add(b.timeout))
+	defer b.control.SetReadDeadline(time.Time{}) // the reader may pause
+	return b.ReadCloser.Read(p)
 }
 
 // addHeader adds the fields sorted by name, because net/http loses their order.

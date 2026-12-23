@@ -25,8 +25,8 @@ type Config struct {
 	// LazyConnect, clients that can use HTTP/1.1 get HTTP/1.1.
 	LazyConnect bool
 
-	// AllowMalformed lets HTTP/1 messages through that break the rules, byte for
-	// byte. Message.Problems says what is wrong with them. By default, bad
+	// AllowMalformed lets messages through that break the rules, for HTTP/1 byte
+	// for byte. Message.Problems says what is wrong with them. By default, bad
 	// requests get 400 and bad responses become 502.
 	AllowMalformed bool
 
@@ -50,8 +50,8 @@ type Config struct {
 	HeadTimeout  time.Duration // to receive a request head; default 30 s
 	IdleTimeout  time.Duration // between requests of a client; default 90 s
 	// StallTimeout is how long a client may take none of the data that is ready
-	// for it, as when a download is paused. The default is 5 minutes, and a
-	// negative value means no limit.
+	// for it, as when a download is paused, or send nothing in the middle of a
+	// request body. The default is 5 minutes, and a negative value means no limit.
 	StallTimeout time.Duration
 
 	// Logger gets failures, but never headers or bodies. The default is silent.
@@ -68,6 +68,13 @@ type Reverse struct {
 	// SetForwarded adds X-Forwarded-For, -Host and -Proto. Such headers from the
 	// client are always removed, because clients can forge them.
 	SetForwarded bool
+}
+
+func (c *Config) maxHead() int {
+	if c.MaxHeadBytes > 0 {
+		return c.MaxHeadBytes
+	}
+	return 256 << 10
 }
 
 func (c *Config) check() error {

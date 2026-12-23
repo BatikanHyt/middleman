@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -21,6 +22,10 @@ type link struct {
 	// outside, as TLS does before it closes.
 	stallTimeout time.Duration
 	hasDeadline  atomic.Bool
+
+	readMu          sync.Mutex
+	readStall       time.Duration // see limitReads
+	hasReadDeadline bool          // set from outside
 
 	early    [1]byte // what arrived while watching
 	hasEarly bool
@@ -40,6 +45,11 @@ func (l *link) Read(p []byte) (int, error) {
 	if l.err != nil {
 		return 0, l.err
 	}
+	l.readMu.Lock()
+	if l.readStall > 0 && !l.hasReadDeadline {
+		l.Conn.SetReadDeadline(time.Now().Add(l.readStall))
+	}
+	l.readMu.Unlock()
 	n, err := l.Conn.Read(p)
 	l.read.Add(int64(n))
 	if n > 0 && l.headTimeout > 0 {
@@ -64,6 +74,25 @@ func (l *link) Write(p []byte) (int, error) {
 func (l *link) SetWriteDeadline(t time.Time) error {
 	l.hasDeadline.Store(!t.IsZero())
 	return l.Conn.SetWriteDeadline(t)
+}
+
+// SetReadDeadline replaces the limit of limitReads, until it is called with the
+// zero time.
+func (l *link) SetReadDeadline(t time.Time) error {
+	l.readMu.Lock()
+	defer l.readMu.Unlock()
+	l.hasReadDeadline = !t.IsZero()
+	return l.Conn.SetReadDeadline(t)
+}
+
+// limitReads limits how long each read waits for data. Zero means no limit.
+func (l *link) limitReads(timeout time.Duration) {
+	l.readMu.Lock()
+	defer l.readMu.Unlock()
+	l.readStall = timeout
+	if timeout == 0 && !l.hasReadDeadline {
+		l.Conn.SetReadDeadline(time.Time{})
+	}
 }
 
 // CloseWrite tells the other side that nothing more will come.

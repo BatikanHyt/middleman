@@ -83,6 +83,7 @@ func TestChunkErrors(t *testing.T) {
 	for _, input := range []string{
 		"-1\r\n", "+1\r\n", "0x1\r\n", "\r\n", "00000000000000001\r\n", "ffffffffffffffff\r\n",
 		"1\na", "1\r\nab\r\n", "1 2\r\n", "0\r\nbad\r\n\r\n",
+		"0\r\na\x81: 1\r\n\r\n", "0\r\na(b): 1\r\n\r\n",
 		"1;" + strings.Repeat("x", maxChunkLine),
 		strings.Repeat("1;"+strings.Repeat("x", 4000)+"\r\na\r\n", 20),
 		"0\r\nT: " + strings.Repeat("x", maxTrailer),

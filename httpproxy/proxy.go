@@ -127,7 +127,7 @@ func (p *Proxy) Serve(listener net.Listener) error {
 		}
 		go func() {
 			defer p.remove(c.Conn)
-			c.serve()
+			p.catch(func() error { c.serve(); return nil })
 		}()
 	}
 }
