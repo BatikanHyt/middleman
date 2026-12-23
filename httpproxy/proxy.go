@@ -20,24 +20,14 @@ var ErrClosed = errors.New("httpproxy: proxy closed")
 // example until a person decides. Hooks for different requests run in parallel.
 //
 // A panic in a hook is logged and counts as an error of that hook. In OnTunnel
-// it means Reject.
+// it means Reject. For plugins, PluginSettings can change what a failure does.
 type Proxy struct {
 	config    Config
 	transport RoundTripper
 	dialer    *Transport // opens tunnels; the same as transport if that is a *Transport
 	log       *slog.Logger
 
-	onConnect    []func(*Conn) error
-	onDisconnect []func(*Conn)
-	onTunnel     []func(*Tunnel) Action
-	onTunnelData []func(*Tunnel, *Chunk)
-	onTunnelErr  []func(*Tunnel, error)
-	onRequest    []func(*Exchange) error
-	onResponse   []func(*Exchange) error
-	onError      []func(*Exchange, error)
-	onComplete   []func(*Exchange)
-
-	onWebSocketMessage []func(*Exchange, *WebSocketMessage)
+	hooks
 
 	ctx         context.Context // of the whole proxy
 	cancel      context.CancelFunc

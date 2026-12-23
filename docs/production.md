@@ -57,6 +57,8 @@ A hook that allows or blocks hosts must cover three places:
   many clients.
 - `ReadBody` and `DecodedBody` hold a body in memory. Pass a limit that fits the
   number of requests at the same time.
+- With `PluginSettings.ContinueOnFailure`, what the plugin reads of a body is held
+  in memory once more until its hook ends, up to `MaxBodyCopy`.
 - With an `OnWebSocketMessage` hook, a message is held in memory until it is
   complete. Messages over `Config.MaxWebSocketMessage` end the connection.
 - An open WebSocket or tunnel may stay silent for as long as it likes.
@@ -65,6 +67,9 @@ A hook that allows or blocks hosts must cover three places:
 
 - Build with the latest Go release and rebuild when a new one comes out. TLS and
   HTTP/2 come from Go, so their security fixes do too.
+- If a plugin uses a database or another server, set `PluginSettings.Timeout`, and
+  give `Exchange.Context` to every call. If traffic may go on without the plugin,
+  also set `ContinueOnFailure` and `SkipAfter`.
 - Set `Config.Logger`. It gets failures, but never headers or bodies.
 - On exit, let the active requests finish:
 

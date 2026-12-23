@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,9 @@ import (
 
 	"github.com/batikanhyt/middleman/ca"
 )
+
+// quiet is for tests in which hooks fail on purpose.
+func quiet() Config { return Config{Logger: slog.New(slog.DiscardHandler)} }
 
 // start runs p and returns a client that uses it as its proxy.
 func start(t *testing.T, p *Proxy) (address string, client *http.Client) {
@@ -85,8 +89,9 @@ func secure(t *testing.T, http2 bool) *httptest.Server {
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Got", r.Proto+" "+r.Host+r.URL.Path+" "+r.Header.Get("X-Test"))
 		w.Header().Set("Trailer", "Sum")
-		n, _ := io.Copy(w, r.Body)
-		w.Header().Set("Sum", fmt.Sprint(n))
+		body, _ := io.ReadAll(r.Body) // before the answer, which would end it in HTTP/1
+		w.Write(body)
+		w.Header().Set("Sum", fmt.Sprint(len(body)))
 	}))
 	server.EnableHTTP2 = http2
 	server.StartTLS()

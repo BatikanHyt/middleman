@@ -96,6 +96,9 @@ one, so a response hook can always look at the request.
 | `OnComplete` | when an exchange has ended | log it |
 | `OnClientDisconnect` | when a client has left | clean up |
 
+A hook can be written in place, as above, or be a function with a name:
+`p.OnRequest(blockAds)`.
+
 Hooks of one exchange run one after the other, and may block. Different exchanges
 run at the same time, so protect the data that hooks share. A panic in a hook is
 logged and only ends its own exchange.
@@ -128,6 +131,18 @@ p.Use(AddHeader{"X-Team", "blue"}, otherPlugin)
 If a request hook sets `Response`, later request hooks are skipped. To log whole
 exchanges, use `OnComplete`: it has the request, the response and any error.
 
+Each plugin gets the message as the ones before it left it. If a plugin fails, its
+exchange fails too, so that nothing passes a broken security check. Traffic can go
+on without a plugin that is only nice to have:
+
+```go
+p.UseWith(httpproxy.PluginSettings{ContinueOnFailure: true}, accessLog)
+```
+
+Then a failure is logged, and what the plugin did to the message is undone. Other
+[settings](https://pkg.go.dev/github.com/batikanhyt/middleman/httpproxy#PluginSettings)
+limit how long a plugin may take, and skip one that keeps failing.
+
 A plugin sees all traffic of the proxy, passwords included. Only use plugins that
 you trust.
 
@@ -157,6 +172,7 @@ memory. You can change each of them, and a negative value turns it off.
 | --- | --- | --- |
 | `Config.MaxHeadBytes` | 256 KB | the first line and all header fields of a request |
 | `Config.MaxWebSocketMessage` | 32 MB | a message, if you use `OnWebSocketMessage` |
+| `PluginSettings.MaxBodyCopy` | 8 MB | the copy of a body that a plugin reads, with `ContinueOnFailure` |
 | `Config.HeadTimeout` | 30 s | receiving the head of a request, and a TLS handshake |
 | `Config.IdleTimeout` | 90 s | the wait for the next request of a client |
 | `Config.StallTimeout` | 5 min | how long a client may take no data, or send none in the middle of an upload |

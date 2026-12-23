@@ -7,6 +7,20 @@ import (
 	"runtime/debug"
 )
 
+// hooks has the functions of each kind in the order they were added.
+type hooks struct {
+	onConnect          []func(*Conn) error
+	onDisconnect       []func(*Conn)
+	onTunnel           []func(*Tunnel) Action
+	onTunnelData       []func(*Tunnel, *Chunk)
+	onTunnelErr        []func(*Tunnel, error)
+	onRequest          []func(*Exchange) error
+	onResponse         []func(*Exchange) error
+	onError            []func(*Exchange, error)
+	onComplete         []func(*Exchange)
+	onWebSocketMessage []func(*Exchange, *WebSocketMessage)
+}
+
 // OnClientConnect adds a hook for new client connections. An error closes the
 // connection.
 func (p *Proxy) OnClientConnect(hook func(*Conn) error) { p.onConnect = append(p.onConnect, hook) }
@@ -73,23 +87,32 @@ func (e *panicError) Error() string { return fmt.Sprintf("httpproxy: panic: %v",
 // fails one exchange and not the whole program.
 func catch(f func() error) (err error) {
 	defer func() {
-		if value := recover(); value != nil {
+		value := recover()
+		if late, ok := value.(*lateError); ok {
+			err = late
+		} else if value != nil {
 			err = &panicError{value, debug.Stack()}
 		}
 	}()
 	return f()
 }
 
-// catch also logs the panic. Without a Config.Logger it uses the default one,
-// because nobody would find the bug otherwise.
+// catch also logs a panic, and a plugin that was too slow.
 func (p *Proxy) catch(f func() error) error {
 	err := catch(f)
 	if caught, ok := errors.AsType[*panicError](err); ok {
-		log := p.config.Logger
-		if log == nil {
-			log = slog.Default()
-		}
-		log.Error("httpproxy: panic", "value", caught.value, "stack", string(caught.stack))
+		p.errorLog().Error("httpproxy: panic", "value", caught.value, "stack", string(caught.stack))
+	} else if late, ok := errors.AsType[*lateError](err); ok {
+		p.errorLog().Error("httpproxy: plugin too slow", "plugin", late.plugin, "timeout", late.timeout)
 	}
 	return err
+}
+
+// errorLog is for bugs in hooks. Without a Config.Logger it is the default one,
+// because nobody would find the bug otherwise.
+func (p *Proxy) errorLog() *slog.Logger {
+	if p.config.Logger == nil {
+		return slog.Default()
+	}
+	return p.config.Logger
 }
