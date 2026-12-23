@@ -56,6 +56,7 @@ type body struct {
 	framing       framing
 	length        int64 // of a fixedLength body
 	message       *message.Message
+	trailer       *message.Header // where the trailer goes, see Reader.TrailerTo
 	allowBadChunk bool
 
 	state     state
@@ -81,7 +82,7 @@ func HasBadChunk(content io.Reader) bool {
 }
 
 func newBody(r *bufio.Reader, f framing, length int64, m *message.Message, allowBadChunk bool) *body {
-	b := &body{r: r, framing: f, length: length, message: m, allowBadChunk: allowBadChunk}
+	b := &body{r: r, framing: f, length: length, message: m, trailer: &m.Trailer, allowBadChunk: allowBadChunk}
 	switch f {
 	case noBody:
 		b.state = finished
@@ -117,7 +118,7 @@ func (b *body) finish() {
 	}
 	b.ended = true
 	complete, end := b.state == finished && b.err == nil, b.onEnd
-	b.onStart, b.onEnd, b.message = nil, nil, nil // an idle connection keeps b
+	b.onStart, b.onEnd, b.message, b.trailer = nil, nil, nil, nil // an idle connection keeps b
 	b.complete.Store(complete)
 	if end != nil {
 		end(complete)
@@ -393,7 +394,7 @@ func (b *body) parseTrailer(text, line string) error {
 	if !found {
 		name, value = "", text
 	}
-	b.message.Trailer.AddRaw(ascii.Trim(name), ascii.Trim(value), line)
+	b.trailer.AddRaw(ascii.Trim(name), ascii.Trim(value), line)
 	return nil
 }
 

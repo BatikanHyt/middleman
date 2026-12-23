@@ -148,23 +148,21 @@ func (c *client) handle(req *message.Request) bool {
 		refusal = c.direct(x.Exchange)
 	}
 
-	bodyRead := make(chan struct{})
+	x.trailerTo = c.reader.TrailerTo
 	out := &http1Answer{
 		exchange:  x,
 		client:    c,
-		body:      req.Body,
-		bodyRead:  bodyRead,
 		http10:    req.Proto == "HTTP/1.0",
 		keepAlive: keepsAlive(&req.Message),
 	}
 	c.wantContinue = req.Body != nil && ascii.EqualFold(req.Header.Get("Expect"), "100-continue")
 	c.reader.OnBody(c.startBody, func(complete bool) {
 		if !x.forwarded {
-			x.noteBadChunk() // a hook has read the body
+			x.noteBody() // a hook has read the body
 		}
 		if complete {
 			c.stream.limitReads(0)
-			close(bodyRead)
+			close(x.bodyRead)
 		}
 	})
 	if refusal != nil {
@@ -174,7 +172,7 @@ func (c *client) handle(req *message.Request) bool {
 
 	var cancel context.CancelFunc
 	x.ctx, cancel = context.WithCancel(context.WithValue(c.proxy.ctx, clientKey{}, c))
-	stopWatch := c.stream.watch(bodyRead, cancel)
+	stopWatch := c.stream.watch(x.bodyRead, cancel)
 	sent := x.run(out)
 	if server := x.upgraded(); sent && server != nil {
 		stopWatch()
@@ -185,8 +183,7 @@ func (c *client) handle(req *message.Request) bool {
 		cancel() // first: closes a server connection that is still busy
 		stopWatch()
 	}
-	x.noteBadChunk()
-	reusable := sent && out.reusable()
+	reusable := out.reusable() && sent
 	x.complete()
 	return reusable
 }
@@ -214,8 +211,6 @@ func (c *client) skipContinue() (wanted bool) {
 type http1Answer struct {
 	*exchange
 	client    *client
-	body      io.ReadCloser   // of the request, or nil
-	bodyRead  <-chan struct{} // closed when that body was fully read
 	http10    bool
 	keepAlive bool
 	before    int64 // bytes written on the connection before the response
@@ -226,7 +221,9 @@ func (a *http1Answer) started() bool { return a.client.stream.written.Load() > a
 // reusable reports whether the connection can carry another request. After a
 // malformed message, the client may see its end elsewhere.
 func (a *http1Answer) reusable() bool {
-	return a.keepAlive && isClosed(a.bodyRead) && len(a.Request.Problems)+len(a.Response.Problems) == 0
+	read := isClosed(a.bodyRead)
+	a.noteBody() // after that, or a bad chunk in between would be missed
+	return a.keepAlive && read && len(a.Request.Problems)+len(a.Response.Problems) == 0
 }
 
 func (a *http1Answer) send() error {
@@ -267,11 +264,11 @@ func (a *http1Answer) send() error {
 // connection stays usable.
 func (a *http1Answer) discardBody() {
 	waiting := a.client.skipContinue() // then the client may never send it
-	if a.body == nil || a.forwarded || waiting || isClosed(a.bodyRead) {
+	if a.receivedBody == nil || a.forwarded || waiting || isClosed(a.bodyRead) {
 		return
 	}
 	a.client.stream.SetReadDeadline(time.Now().Add(time.Second))
-	io.CopyN(io.Discard, a.body, maxDiscard) // the end shows in bodyRead
+	io.CopyN(io.Discard, a.receivedBody, maxDiscard) // the end shows in bodyRead
 	a.client.stream.SetReadDeadline(time.Time{})
 }
 

@@ -28,6 +28,8 @@ var onlyHTTP2 = func() *http.Protocols {
 
 // serveHTTP2 serves a client whose TLS handshake chose HTTP/2.
 func (c *client) serveHTTP2(conn *tls.Conn) {
+	var mu sync.Mutex
+	ended := false
 	var handlers sync.WaitGroup
 	closed := make(chan struct{})
 	listener := &oneConn{conn: conn, done: make(chan struct{})}
@@ -37,7 +39,13 @@ func (c *client) serveHTTP2(conn *tls.Conn) {
 	}
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if ended { // net/http started this too late for OnDisconnect
+				mu.Unlock()
+				return
+			}
 			handlers.Add(1)
+			mu.Unlock()
 			defer handlers.Done()
 			c.handleHTTP2(w, r)
 		}),
@@ -49,6 +57,9 @@ func (c *client) serveHTTP2(conn *tls.Conn) {
 		ErrorLog:       log.New(io.Discard, "", 0),
 		ConnState: func(_ net.Conn, state http.ConnState) {
 			if state == http.StateClosed {
+				mu.Lock()
+				ended = true
+				mu.Unlock()
 				listener.Close()
 				close(closed)
 			}
@@ -96,7 +107,18 @@ func (c *client) handleHTTP2(w http.ResponseWriter, r *http.Request) {
 		r.Body = &stallingBody{r.Body, http.NewResponseController(w), stall}
 	}
 	req := fromHTTPRequest(r)
+	if r.ContentLength != 0 {
+		req.Body = &watchedBody{ReadCloser: r.Body}
+	}
 	x := c.newExchange(req)
+	if body, ok := req.Body.(*watchedBody); ok {
+		trailer := &req.Trailer
+		x.trailerTo = func(h *message.Header) { trailer = h }
+		body.atEnd = func() {
+			addHeader(trailer, r.Trailer)
+			close(x.bodyRead)
+		}
+	}
 	out := &http2Answer{w: w, x: x}
 	var user string
 	var refusal *message.Response
@@ -118,6 +140,7 @@ func (c *client) handleHTTP2(w http.ResponseWriter, r *http.Request) {
 	x.ctx, cancel = context.WithCancel(context.WithValue(r.Context(), clientKey{}, c))
 	defer cancel()
 	sent := x.run(out)
+	x.noteBody()
 	x.complete()
 	if !sent {
 		panic(http.ErrAbortHandler) // otherwise the client sees a complete response
@@ -209,9 +232,6 @@ func fromHTTPRequest(r *http.Request) *message.Request {
 	if len(r.Trailer) > 0 { // net/http has moved the announcement there
 		req.Header.Add("Trailer", strings.Join(slices.Sorted(maps.Keys(r.Trailer)), ", "))
 	}
-	if r.ContentLength != 0 {
-		req.Body = &trailerBody{r.Body, &r.Trailer, &req.Trailer}
-	}
 	return req
 }
 
@@ -220,24 +240,23 @@ func fromHTTPResponse(r *http.Response) *message.Response {
 	res.Proto = "HTTP/2.0"
 	addHeader(&res.Header, r.Header)
 	if r.Body != http.NoBody {
-		res.Body = &trailerBody{r.Body, &r.Trailer, &res.Trailer}
+		res.Body = &watchedBody{r.Body, func() { addHeader(&res.Trailer, r.Trailer) }}
 	}
 	return res
 }
 
-// trailerBody copies the trailer once the body has ended, because net/http only
-// knows it then.
-type trailerBody struct {
+// watchedBody calls atEnd once, before the reader learns that the body has ended.
+// The trailer is only known then.
+type watchedBody struct {
 	io.ReadCloser
-	from *http.Header
-	to   *message.Header
+	atEnd func()
 }
 
-func (b *trailerBody) Read(p []byte) (int, error) {
+func (b *watchedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err == io.EOF && b.from != nil {
-		addHeader(b.to, *b.from)
-		b.from = nil
+	if err == io.EOF && b.atEnd != nil {
+		b.atEnd()
+		b.atEnd = nil
 	}
 	return n, err
 }
@@ -280,7 +299,14 @@ func asHTTP1(r *message.Request) *message.Request {
 	c := *r
 	c.Proto = "HTTP/1.1"
 	c.Header = r.Header.Clone()
-	if c.Body != nil && !c.Header.Has("Content-Length") {
+	if c.Body == nil {
+		return &c
+	}
+	c.Body = &watchedBody{r.Body, func() { c.Trailer = r.Trailer }}
+	if c.Header.Has("Trailer") {
+		c.Header.Del("Content-Length") // only chunks can have a trailer
+	}
+	if !c.Header.Has("Content-Length") {
 		c.Header.Set("Transfer-Encoding", "chunked")
 	}
 	return &c

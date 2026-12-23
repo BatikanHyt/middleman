@@ -135,29 +135,130 @@ func TestConnectionLoginNotShared(t *testing.T) {
 }
 
 func TestRequestTrailer(t *testing.T) {
+	for _, tt := range []struct{ client2, server2, length bool }{
+		{false, false, false},
+		{true, true, true},
+		{true, false, false},
+		{true, false, true}, // HTTP/1 needs chunks for a trailer
+	} {
+		got := make(chan string, 1)
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			got <- string(body) + r.Trailer.Get("Sum")
+		}))
+		server.EnableHTTP2 = tt.server2
+		server.StartTLS()
+		defer server.Close()
+		authority := newCA(t)
+		_, client := start(t, New(Config{CA: authority, UpstreamTLS: trusting(server), LazyConnect: true}))
+		trust(client, authority.Certificate(), tt.client2)
+		if tt.client2 {
+			client.Transport.(*http.Transport).Protocols = onlyHTTP2
+		}
+		req, _ := http.NewRequest("POST", server.URL, io.MultiReader(strings.NewReader("hi")))
+		req.Trailer = http.Header{"Sum": {"42"}}
+		if tt.length {
+			req.ContentLength = 2
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if sum := <-got; sum != "hi42" {
+			t.Errorf("%+v: body and trailer %q", tt, sum)
+		}
+	}
+}
+
+// A server may answer while the request is still being sent. The request that
+// hooks see must not change during a hook.
+func TestTrailerDuringHook(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		got := make(chan string, 1)
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			control := http.NewResponseController(w)
+			control.EnableFullDuplex()
+			control.Flush()
 			io.Copy(io.Discard, r.Body)
 			got <- r.Trailer.Get("Sum")
 		}))
 		server.EnableHTTP2 = http2
 		server.StartTLS()
 		defer server.Close()
+		body, upload := io.Pipe()
+		seen := make(chan string, 2)
 		authority := newCA(t)
-		_, client := start(t, New(Config{CA: authority, UpstreamTLS: trusting(server)}))
+		p := New(Config{CA: authority, UpstreamTLS: trusting(server)})
+		p.OnResponse(func(ex *Exchange) error {
+			upload.Close()
+			if sum := <-got; sum != "42" {
+				t.Errorf("http2 %v: the server got trailer %q", http2, sum)
+			}
+			seen <- ex.Request.Trailer.Get("Sum")
+			return nil
+		})
+		p.OnComplete(func(ex *Exchange) { seen <- ex.Request.Trailer.Get("Sum") })
+		_, client := start(t, p)
 		trust(client, authority.Certificate(), http2)
-		req, _ := http.NewRequest("POST", server.URL, io.MultiReader(strings.NewReader("hi")))
+		req, _ := http.NewRequest("POST", server.URL, body)
 		req.Trailer = http.Header{"Sum": {"42"}}
 		res, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		io.Copy(io.Discard, res.Body)
 		res.Body.Close()
-		if sum := <-got; sum != "42" {
-			t.Errorf("http2 %v: trailer %q", http2, sum)
+		if during, after := <-seen, <-seen; during != "" || after != "42" {
+			t.Errorf("http2 %v: trailer %q during the hook, %q at the end", http2, during, after)
 		}
 	}
+}
+
+// net/http closes a body while it is being read, which most bodies of hooks
+// cannot stand.
+func TestCloseAfterRead(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	authority := newCA(t)
+	p := New(Config{CA: authority, UpstreamTLS: trusting(server)})
+	closed := make(chan bool, 1)
+	p.OnRequest(func(ex *Exchange) error {
+		ex.Request.Body = &observedBody{ReadCloser: ex.Request.Body, closed: closed}
+		return nil
+	})
+	_, client := start(t, p)
+	trust(client, authority.Certificate(), true)
+	body, upload := io.Pipe()
+	defer upload.Close()
+	res, err := client.Post(server.URL, "", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if reading := <-closed; reading {
+		t.Error("the body was closed during a read")
+	}
+}
+
+// observedBody reports whether it was being read when it was closed.
+type observedBody struct {
+	io.ReadCloser
+	reading atomic.Bool
+	closed  chan<- bool
+}
+
+func (b *observedBody) Read(p []byte) (int, error) {
+	b.reading.Store(true)
+	defer b.reading.Store(false)
+	return b.ReadCloser.Read(p)
+}
+
+func (b *observedBody) Close() error {
+	b.closed <- b.reading.Load()
+	return b.ReadCloser.Close()
 }
 
 // Dial must be used for every connection, or a rule about addresses would have

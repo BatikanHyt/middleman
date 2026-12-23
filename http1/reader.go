@@ -148,6 +148,14 @@ func (r *Reader) OnBody(start func(), end func(complete bool)) {
 	r.body.onStart, r.body.onEnd = start, end
 }
 
+// TrailerTo puts the trailer of the message that was just read into h instead of
+// its Trailer. Use it to send a copy of the message in another goroutine.
+func (r *Reader) TrailerTo(h *message.Header) {
+	if r.body != nil && !r.body.done() {
+		r.body.trailer = h
+	}
+}
+
 // start checks the message and attaches its body.
 func (r *Reader) start(m *message.Message, f framing, length int64, problems []message.Problem) error {
 	if err := check(m, problems, r.opts.AllowProblems); err != nil {

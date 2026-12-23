@@ -91,7 +91,7 @@ func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*m
 	req.Header.Del("Trailer") // net/http sends it for req.Trailer
 	var body *sentBody
 	if r.Body != nil {
-		body = &sentBody{ReadCloser: r.Body, from: &r.Trailer}
+		body = &sentBody{body: &watchedBody{r.Body, func() { setTrailer(req.Trailer, &r.Trailer) }}}
 		req.Body = body
 		req.ContentLength = -1
 		if n, err := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64); err == nil {
@@ -105,7 +105,6 @@ func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*m
 				req.Trailer[http.CanonicalHeaderKey(strings.TrimSpace(name))] = nil
 			}
 		}
-		body.to = req.Trailer
 	}
 	res, err := cc.RoundTrip(req.WithContext(ctx))
 	if err != nil {
@@ -117,33 +116,62 @@ func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*m
 	return fromHTTPResponse(res), nil
 }
 
-// sentBody fills the trailer of a request once its body has ended. It is read by a
-// goroutine of net/http, so it must catch the panics of a body from a hook.
-type sentBody struct {
-	io.ReadCloser
-	from *message.Header
-	to   http.Header // has the announced names; net/http sends no others
-	once sync.Once
+// setTrailer fills in the announced names. net/http sends no others.
+func setTrailer(to http.Header, from *message.Header) {
+	for name, value := range from.All() {
+		name = http.CanonicalHeaderKey(name)
+		if _, announced := to[name]; announced {
+			to[name] = append(to[name], value)
+		}
+	}
 }
 
-func (b *sentBody) Close() (err error) {
-	b.once.Do(func() { err = catch(b.ReadCloser.Close) })
-	return err
+// sentBody is a request body for net/http, which reads it in its own goroutine
+// and may close it during a read. The body can come from a hook, so this catches
+// its panics, and closes it once and only between reads.
+type sentBody struct {
+	body io.ReadCloser
+
+	mu                       sync.Mutex
+	reading, closing, closed bool
 }
 
 func (b *sentBody) Read(p []byte) (n int, err error) {
+	b.mu.Lock()
+	if b.closing {
+		b.mu.Unlock()
+		return 0, http.ErrBodyReadAfterClose
+	}
+	b.reading = true
+	b.mu.Unlock()
+
 	err = catch(func() (err error) {
-		n, err = b.ReadCloser.Read(p)
+		n, err = b.body.Read(p)
 		return err
 	})
-	if err == io.EOF && b.from != nil {
-		for name, value := range b.from.All() {
-			name = http.CanonicalHeaderKey(name)
-			if _, announced := b.to[name]; announced {
-				b.to[name] = append(b.to[name], value)
-			}
-		}
-		b.from = nil
-	}
+
+	b.mu.Lock()
+	b.reading = false
+	b.mu.Unlock()
+	b.closeIdle()
 	return n, err
+}
+
+func (b *sentBody) Close() error {
+	b.mu.Lock()
+	b.closing = true
+	b.mu.Unlock()
+	return b.closeIdle()
+}
+
+// closeIdle closes the body if that was asked for and nothing is reading it.
+func (b *sentBody) closeIdle() error {
+	b.mu.Lock()
+	ready := b.closing && !b.reading && !b.closed
+	b.closed = b.closed || ready
+	b.mu.Unlock()
+	if !ready {
+		return nil
+	}
+	return catch(b.body.Close)
 }

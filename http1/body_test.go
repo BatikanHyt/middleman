@@ -72,7 +72,7 @@ func TestRelayStopsOnWriteError(t *testing.T) {
 	input := strings.NewReader(strings.Repeat("x", 1<<20))
 	client, server := io.Pipe()
 	client.Close()
-	b := newBody(bufio.NewReader(input), fixedLength, 1<<20, nil, false)
+	b := newBody(bufio.NewReader(input), fixedLength, 1<<20, new(message.Message), false)
 	if err := b.relay(server, nil); err != io.ErrClosedPipe {
 		t.Errorf("got %v", err)
 	}

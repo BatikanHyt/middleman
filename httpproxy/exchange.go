@@ -13,8 +13,11 @@ import (
 // same Exchange. It is used by one goroutine at a time, and a hook must not
 // keep it after OnComplete.
 type Exchange struct {
-	ID      uint64 // unique within one Proxy
-	Conn    *Conn  // the client connection that the request arrived on
+	ID   uint64 // unique within one Proxy
+	Conn *Conn  // the client connection that the request arrived on
+	// Request is what the client asked for. If a request hook has wrapped its Body,
+	// later hooks must not use its Trailer before the end of that Body: the server
+	// may answer while the request is still being sent.
 	Request *message.Request
 	// Response is nil until it arrives. A request hook can set it to answer the
 	// client without contacting the server.
@@ -52,14 +55,22 @@ type exchange struct {
 	method    string // as the client sent it; hooks may change Request.Method
 	forwarded bool   // the request, with its body, was given to the transport
 
-	receivedBody io.Reader // of the request, or nil
+	receivedBody io.ReadCloser         // of the request, or nil
+	bodyRead     chan struct{}         // closed when that was fully read
+	trailerTo    func(*message.Header) // changes where its trailer goes
+	sent         *message.Request      // the copy that the transport got, or nil
 }
 
-// noteBadChunk lists a bad chunk of the request. The transport may still be
-// reading the body in another goroutine, which must not change Problems.
-func (x *exchange) noteBadChunk() {
+// noteBody tells the hooks what the end of the request body has shown. The
+// transport may still be reading that in another goroutine, which must not
+// change the request itself.
+func (x *exchange) noteBody() {
 	if http1.HasBadChunk(x.receivedBody) {
 		x.Request.AddProblem(message.BadChunk)
+	}
+	if x.sent != nil && isClosed(x.bodyRead) {
+		x.Request.Trailer = x.sent.Trailer.Clone()
+		x.sent = nil
 	}
 }
 
@@ -80,6 +91,7 @@ func (c *client) newExchange(req *message.Request) *exchange {
 		proxy:        c.proxy,
 		method:       req.Method,
 		receivedBody: req.Body,
+		bodyRead:     make(chan struct{}),
 	}
 }
 
@@ -142,8 +154,16 @@ func (x *exchange) requestHooks() error {
 
 func (x *exchange) roundTrip() (err error) {
 	x.forwarded = true
-	x.Response, err = x.proxy.transport.RoundTrip(x.ctx, x.Request)
-	x.noteBadChunk()
+	req := x.Request
+	if req.Body != nil && req.Body == x.receivedBody {
+		sent := *req
+		sent.Trailer = req.Trailer.Clone()
+		x.trailerTo(&sent.Trailer)
+		req, x.sent = &sent, &sent
+	}
+	x.Response, err = x.proxy.transport.RoundTrip(x.ctx, req)
+	x.Request.Problems = req.Problems
+	x.noteBody()
 	return err
 }
 
