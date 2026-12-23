@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/batikanhyt/middleman/http1"
+	"github.com/batikanhyt/middleman/internal/ascii"
 	"github.com/batikanhyt/middleman/message"
 )
 
@@ -198,6 +199,10 @@ func fromHTTPRequest(r *http.Request) *message.Request {
 		r.Header["Host"] = others
 	} else {
 		delete(r.Header, "Host")
+	}
+
+	if r.Host != "" && !ascii.IsHost(r.Host) {
+		req.AddProblem(message.BadHost)
 	}
 
 	addHeader(&req.Header, r.Header)

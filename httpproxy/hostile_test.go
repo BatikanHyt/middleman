@@ -85,6 +85,7 @@ func TestHTTP2Smuggling(t *testing.T) {
 		"good length":  {[2]string{"content-length", "5"}, "hello", 200, ""},
 		"other host":   {[2]string{"host", "evil"}, "", 400, message.DuplicateHost},
 		"the same one": {[2]string{"host", "h"}, "", 200, ""},
+		"two in one":   {[2]string{":authority", "h:80:90"}, "", 400, message.BadHost},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, lenient := range []bool{false, true} {
@@ -108,6 +109,9 @@ func TestHTTP2Smuggling(t *testing.T) {
 				go p.Serve(tls.NewListener(listener, &tls.Config{NextProtos: []string{"h2"}, GetCertificate: authority.GetCertificate}))
 
 				fields := [][2]string{{":method", "POST"}, {":scheme", "https"}, {":authority", "h"}, {":path", "/"}, tt.field}
+				if tt.field[0] == ":authority" {
+					fields = append(fields[:2:2], tt.field, fields[3])
+				}
 				got := sendHTTP2Raw(t, listener.Addr().String(), fields, tt.body)
 				p.Close()
 

@@ -67,6 +67,11 @@ func ParseRequest(head string) (*Request, error) {
 	case hosts == 0 && proto == "HTTP/1.1":
 		r.AddProblem(MissingHost)
 	}
+	for _, f := range r.Header.fields {
+		if f.value != "" && ascii.EqualFold(f.name, "Host") && !ascii.IsHost(f.value) {
+			r.AddProblem(BadHost)
+		}
+	}
 	return r, nil
 }
 
@@ -84,7 +89,7 @@ func parseTarget(method, target string) *url.URL {
 		return &url.URL{Host: target}
 	}
 	u, err := url.ParseRequestURI(target)
-	if err != nil || u.Opaque != "" || (u.Scheme != "" && u.Host == "") {
+	if err != nil || u.Opaque != "" || (u.Scheme != "" && u.Hostname() == "") {
 		return nil
 	}
 	return u

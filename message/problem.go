@@ -34,6 +34,9 @@ const (
 	MissingHost Problem = "missing Host"
 	// DuplicateHost: a request has more than one Host line.
 	DuplicateHost Problem = "duplicate Host"
+	// BadHost: a Host line is not a host with an optional port. An empty one is
+	// fine.
+	BadHost Problem = "bad Host"
 	// HostMismatch: Host differs from the host in the first line. Only a Proxy
 	// reports this, and unless it is allowed, a Proxy corrects Host instead of
 	// refusing the request.
@@ -60,7 +63,7 @@ const (
 func AllProblems() []Problem {
 	return []Problem{
 		BadStartLine, BadVersion, BadTarget, BareLF, SpaceBeforeColon, FoldedLine,
-		NoColon, BadName, BadValue, MissingHost, DuplicateHost, HostMismatch,
+		NoColon, BadName, BadValue, MissingHost, DuplicateHost, BadHost, HostMismatch,
 		ConflictingLength, RepeatedLength, BadLength, BadEncoding, BadChunk,
 	}
 }
