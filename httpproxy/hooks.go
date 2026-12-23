@@ -63,7 +63,8 @@ func (p *Proxy) OnTunnelData(hook func(*Tunnel, *Chunk)) {
 
 // OnTunnelError adds a hook that runs when a tunnel cannot be used: the server is
 // unreachable, or the client ended the TLS handshake. Clients do that if they
-// do not trust the CA. Such hosts can get PassThrough the next time.
+// do not trust the CA. Such hosts can get PassThrough the next time. The hook does
+// not run for spare connections that a browser drops before it got an answer.
 func (p *Proxy) OnTunnelError(hook func(*Tunnel, error)) {
 	p.onTunnelErr = append(p.onTunnelErr, hook)
 }

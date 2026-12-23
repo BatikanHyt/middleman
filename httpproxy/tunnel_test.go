@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/batikanhyt/middleman/message"
@@ -231,6 +232,28 @@ func TestTunnelError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Browsers open spare connections and drop them. Users give hosts with a tunnel
+// error PassThrough, so that must not count as one.
+func TestSpareTunnelIsNoError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, proxy := net.Pipe()
+		p := New(Config{CA: newCA(t), Logger: quiet().Logger, Transport: &Transport{
+			Dial: func(context.Context, string) (net.Conn, error) {
+				conn.Close()
+				synctest.Wait() // until the proxy has noticed
+				return nil, errors.New("down")
+			},
+		}})
+		p.OnTunnelError(func(_ *Tunnel, err error) { t.Error(err) })
+		go func() {
+			io.WriteString(conn, "CONNECT h:443 HTTP/1.1\r\nHost: h:443\r\n\r\n")
+			http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "CONNECT"})
+			tls.Client(conn, &tls.Config{ServerName: "h"}).Handshake()
+		}()
+		newClient(p, proxy).serve()
+	})
 }
 
 // answerer is a RoundTripper that needs no server.

@@ -154,6 +154,7 @@ func (c *client) interceptTLS(t *Tunnel, inside *bufio.Reader) {
 	defer cancel()
 
 	o := &origin{scheme: "https", host: withoutPort(t.Host, "443"), user: t.User}
+	left := false // before the client got an answer, so not because of it
 	conn := tls.Server(&bufferedLink{c.stream, inside}, &tls.Config{
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			o.serverName = hello.ServerName
@@ -166,7 +167,11 @@ func (c *client) interceptTLS(t *Tunnel, inside *bufio.Reader) {
 				return nil, err
 			}
 			config := &tls.Config{Certificates: []tls.Certificate{*certificate}}
+			now := make(chan struct{})
+			close(now)
+			stopWatch := c.stream.watch(now, func() { left = true })
 			protocol := c.proxy.chooseProtocol(ctx, t, name, hello.SupportedProtos)
+			stopWatch()
 			if len(hello.SupportedProtos) > 0 {
 				config.NextProtos = []string{protocol}
 			}
@@ -174,6 +179,10 @@ func (c *client) interceptTLS(t *Tunnel, inside *bufio.Reader) {
 		},
 	})
 	if err := conn.HandshakeContext(ctx); err != nil {
+		if left {
+			c.proxy.log.Debug("client left while the server was contacted", "host", t.Host)
+			return
+		}
 		c.proxy.tunnelFailed(t, fmt.Errorf("httpproxy: TLS with the client: %w", err))
 		return
 	}
