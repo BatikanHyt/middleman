@@ -82,6 +82,9 @@ func (t *Transport) drop(u *upstream) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.remove(u) {
+		if u.expiry != nil {
+			u.expiry.Stop()
+		}
 		u.Close()
 	}
 }

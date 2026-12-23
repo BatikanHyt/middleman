@@ -2,6 +2,7 @@ package httpproxy
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"sync"
@@ -56,7 +57,7 @@ func (p *Proxy) guardHooks(before hooks, plugin Plugin, settings PluginSettings)
 		return newGuard().response(hook)
 	})
 	wrap(p.onError[len(before.onError):], func(hook func(*Exchange, error)) func(*Exchange, error) {
-		return newGuard().error(hook)
+		return newGuard().onError(hook)
 	})
 	wrap(p.onComplete[len(before.onComplete):], func(hook func(*Exchange)) func(*Exchange) {
 		g := newGuard()
@@ -73,42 +74,51 @@ func wrap[H any](hooks []H, with func(H) H) {
 	}
 }
 
-// run calls a hook, unless it is skipped. It reports whether the hook failed.
-func (g *guard) run(hook func()) (failed bool) {
-	return g.runErr(func() error { hook(); return nil })
+// run calls a hook that changes nothing, unless it is skipped.
+func (g *guard) run(hook func()) {
+	if g.allow() {
+		g.try(func() error { hook(); return nil })
+	}
 }
 
-func (g *guard) runErr(hook func() error) (failed bool) {
-	if !g.allow() {
-		return false
-	}
-	if err := g.proxy.catch(hook); err != nil {
-		g.failed(err)
+// try calls a hook that allow has let through. It reports whether that failed.
+func (g *guard) try(hook func() error) (failed bool) {
+	if err := catch(hook); err != nil {
+		g.noteFailure(err)
 		return true
 	}
 	g.succeeded()
 	return false
 }
 
-func (g *guard) failed(err error) {
+func (g *guard) noteFailure(err error) {
 	log := g.proxy.errorLog()
-	log.Error("httpproxy: plugin failed, going on without it", "plugin", g.plugin, "err", err)
-	if g.breaker.failed() {
+	details := []any{"plugin", g.plugin, "err", err}
+	if caught, ok := errors.AsType[*panicError](err); ok {
+		details = append(details, "stack", string(caught.stack))
+	}
+	log.Error("httpproxy: plugin failed, going on without it", details...)
+	if g.failed() {
 		log.Error("httpproxy: plugin keeps failing and is skipped", "plugin", g.plugin, "for", g.skip)
 	}
 }
 
 func (g *guard) connect(hook func(*Conn) error) func(*Conn) error {
 	return func(c *Conn) error {
-		g.runErr(func() error { return hook(c) })
+		if g.allow() {
+			g.try(func() error { return hook(c) })
+		}
 		return nil
 	}
 }
 
 func (g *guard) tunnel(hook func(*Tunnel) Action) func(*Tunnel) Action {
 	return func(t *Tunnel) (action Action) {
+		if !g.allow() {
+			return Default
+		}
 		saved := *t
-		if g.run(func() { action = hook(t) }) {
+		if g.try(func() error { action = hook(t); return nil }) {
 			*t = saved
 		}
 		return action
@@ -117,9 +127,12 @@ func (g *guard) tunnel(hook func(*Tunnel) Action) func(*Tunnel) Action {
 
 func (g *guard) tunnelData(hook func(*Tunnel, *Chunk)) func(*Tunnel, *Chunk) {
 	return func(t *Tunnel, chunk *Chunk) {
+		if !g.allow() {
+			return
+		}
 		saved := *chunk
 		saved.Data = bytes.Clone(chunk.Data)
-		if g.run(func() { hook(t, chunk) }) {
+		if g.try(func() error { hook(t, chunk); return nil }) {
 			*chunk = saved
 		}
 	}
@@ -127,9 +140,12 @@ func (g *guard) tunnelData(hook func(*Tunnel, *Chunk)) func(*Tunnel, *Chunk) {
 
 func (g *guard) webSocketMessage(hook func(*Exchange, *WebSocketMessage)) func(*Exchange, *WebSocketMessage) {
 	return func(ex *Exchange, m *WebSocketMessage) {
+		if !g.allow() {
+			return
+		}
 		saved := *m
 		saved.Data = bytes.Clone(m.Data)
-		if g.run(func() { hook(ex, m) }) {
+		if g.try(func() error { hook(ex, m); return nil }) {
 			*m = saved
 		}
 	}
@@ -158,7 +174,7 @@ func (g *guard) response(hook func(*Exchange) error) func(*Exchange) error {
 	}
 }
 
-func (g *guard) error(hook func(*Exchange, error)) func(*Exchange, error) {
+func (g *guard) onError(hook func(*Exchange, error)) func(*Exchange, error) {
 	return func(ex *Exchange, err error) {
 		if g.response(func(ex *Exchange) error { hook(ex, err); return nil })(ex) != nil {
 			// The start of the body is lost, so the client gets the standard 502.
@@ -177,14 +193,14 @@ func (g *guard) exchange(ex *Exchange, m *message.Message, hook func(*Exchange) 
 	saved := *ex
 	saved.data = maps.Clone(ex.data)
 	s := takeSnapshot(m, g.maxCopy)
-	err := g.proxy.catch(func() error { return hook(ex) })
+	err := catch(func() error { return hook(ex) })
 	if err == nil {
 		g.succeeded()
 		s.keep()
 		return nil
 	}
 	if saved.ctx.Err() == nil { // otherwise the client has left, and the hook noticed
-		g.failed(err)
+		g.noteFailure(err)
 	}
 	if ex.Response != nil && ex.Response != saved.Response && ex.Response.Body != nil {
 		g.proxy.catch(ex.Response.Body.Close)

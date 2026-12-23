@@ -158,9 +158,10 @@ func (t *Transport) sendIdle(ctx context.Context, to route, r *message.Request) 
 			}
 		}
 	}
-	if u := t.take(to, clientConn(ctx)); u != nil && len(r.Problems) > 0 {
-		t.put(u) // a malformed request could spoil the connection for others
-	} else if u != nil {
+	if len(r.Problems) > 0 {
+		return nil, false, nil // it could spoil the connection for others
+	}
+	if u := t.take(to, clientConn(ctx)); u != nil {
 		before := u.read.Load()
 		res, err := t.send(ctx, u, r)
 		if err == nil || u.read.Load() != before || ctx.Err() != nil || !repeatable(r) {

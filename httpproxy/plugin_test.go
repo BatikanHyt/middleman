@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/batikanhyt/middleman/message"
 )
@@ -265,18 +266,44 @@ func TestContinueInWebSocket(t *testing.T) {
 	}
 }
 
-// Nobody would notice that a plugin does nothing, so its failures must be logged.
+// Nobody would notice that a plugin does nothing, so each failure must be logged,
+// but once, or the log shows two problems for one.
 func TestFailureIsLogged(t *testing.T) {
 	server, _, _ := echo(t)
-	var log bytes.Buffer
-	p := New(Config{Logger: slog.New(slog.NewTextHandler(&log, nil))})
-	p.UseWith(skipFailures, pluginFunc(func(p *Proxy) {
-		p.OnRequest(func(*Exchange) error { return errors.New("database is gone") })
+	for want, hook := range map[string]func(*Exchange) error{
+		"database is gone": func(*Exchange) error { return errors.New("database is gone") },
+		"plugin_test.go":   func(*Exchange) error { panic("bug") }, // from the stack
+		"longer than":      func(ex *Exchange) error { <-ex.Context().Done(); return nil },
+	} {
+		var log bytes.Buffer
+		p := New(Config{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+		p.UseWith(PluginSettings{ContinueOnFailure: true, Timeout: 50 * time.Millisecond}, pluginFunc(func(p *Proxy) {
+			p.OnRequest(hook)
+		}))
+		_, client := start(t, p)
+		do(t, client, "GET", server.URL, "")
+		p.Close()
+		got := log.String()
+		if strings.Count(got, "\n") != 1 || !strings.Contains(got, "pluginFunc") || !strings.Contains(got, want) {
+			t.Errorf("%s: got %q", want, got)
+		}
+	}
+}
+
+// A plugin that is skipped must not cost a copy of all data in tunnels.
+func TestSkippedPluginCopiesNothing(t *testing.T) {
+	p := New(quiet())
+	p.UseWith(PluginSettings{ContinueOnFailure: true, SkipAfter: 1}, pluginFunc(func(p *Proxy) {
+		p.OnTunnelData(func(*Tunnel, *Chunk) { panic("bug") })
+		p.OnWebSocketMessage(func(*Exchange, *WebSocketMessage) { panic("bug") })
 	}))
-	_, client := start(t, p)
-	do(t, client, "GET", server.URL, "")
-	p.Close()
-	if !strings.Contains(log.String(), "pluginFunc") || !strings.Contains(log.String(), "database is gone") {
-		t.Errorf("got %q", log.String())
+	chunk, m := &Chunk{Data: make([]byte, 1000)}, &WebSocketMessage{Data: make([]byte, 1000)}
+	call := func() {
+		p.onTunnelData[0](nil, chunk)
+		p.onWebSocketMessage[0](nil, m)
+	}
+	call()
+	if allocs := testing.AllocsPerRun(10, call); allocs > 0 {
+		t.Errorf("%v allocations", allocs)
 	}
 }
