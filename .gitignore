@@ -1,3 +1,20 @@
 # Made by examples/intercept. The key must stay secret.
 ca.pem
 ca.key
+
+# Programs from go build ./examples/...
+/forward
+/intercept
+/plugin
+/repeater
+/reverse
+*.exe
+
+# Test programs, coverage and profiles
+*.test
+*.out
+*.prof
+
+# Local workspaces
+go.work
+go.work.sum

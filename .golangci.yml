@@ -1,0 +1,35 @@
+version: "2"
+
+linters:
+  # errcheck is off: the proxy ignores many errors on purpose, such as those of
+  # a connection that is closing.
+  default: none
+  enable:
+    - bidichk # hidden Unicode that changes how code reads
+    - durationcheck # time.Second * time.Second
+    - govet
+    - ineffassign
+    - misspell
+    - modernize # older Go that has a simpler form today
+    - nilerr # returns nil although err is set
+    - nolintlint
+    - staticcheck
+    - unconvert
+    - unused
+    - usetesting # t.Context, t.TempDir and the like
+    - wastedassign
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    staticcheck:
+      # The defaults, without the rewrite of !(a && b).
+      checks: [all, -ST1000, -ST1003, -ST1016, -ST1020, -ST1021, -ST1022, -QF1001]
+
+formatters:
+  enable:
+    - gofumpt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
