@@ -88,7 +88,11 @@ func TestHTTP2Smuggling(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, lenient := range []bool{false, true} {
-				p := New(Config{AllowMalformed: lenient, Reverse: &Reverse{Target: target, KeepHost: true}})
+				var allowed []message.Problem
+				if lenient {
+					allowed = []message.Problem{tt.problem}
+				}
+				p := New(Config{AllowProblems: allowed, Reverse: &Reverse{Target: target, KeepHost: true}})
 				var seen *message.Request
 				p.OnRequest(func(ex *Exchange) error {
 					seen = ex.Request

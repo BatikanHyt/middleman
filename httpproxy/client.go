@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,7 +51,7 @@ func newClient(p *Proxy, conn net.Conn) *client {
 
 // clientOn makes a client that reads from r, which reads from stream.
 func (p *Proxy) clientOn(c *Conn, stream *link, r io.Reader, o *origin) *client {
-	options := http1.Options{MaxHeadBytes: p.config.MaxHeadBytes, AllowMalformed: p.config.AllowMalformed}
+	options := http1.Options{MaxHeadBytes: p.config.MaxHeadBytes, AllowProblems: p.config.AllowProblems}
 	return &client{Conn: c, proxy: p, stream: stream, reader: http1.NewReader(r, options), origin: o}
 }
 
@@ -114,9 +115,6 @@ func (c *client) refuse(err error) {
 	status := 400
 	var malformed *http1.MalformedError
 	switch {
-	case errors.Is(err, http1.ErrBodyUnread):
-		c.stream.closeGently() // the response was sent, but not all of the request read
-		return
 	case errors.Is(err, http1.ErrHeadTooLarge):
 		status = 431
 	case !errors.As(err, &malformed) && !errors.Is(err, message.ErrStartLine):
@@ -154,10 +152,13 @@ func (c *client) handle(req *message.Request) bool {
 		body:      req.Body,
 		bodyRead:  bodyRead,
 		http10:    req.Proto == "HTTP/1.0",
-		keepAlive: keepsAlive(&req.Message) && len(req.Problems) == 0,
+		keepAlive: keepsAlive(&req.Message),
 	}
 	c.wantContinue = req.Body != nil && ascii.EqualFold(req.Header.Get("Expect"), "100-continue")
 	c.reader.OnBody(c.startBody, func(complete bool) {
+		if !x.forwarded {
+			x.noteBadChunk() // a hook has read the body
+		}
 		if complete {
 			c.stream.limitReads(0)
 			close(bodyRead)
@@ -165,7 +166,7 @@ func (c *client) handle(req *message.Request) bool {
 	})
 	if refusal != nil {
 		x.Response = refusal
-		return out.send() == nil && out.keepAlive
+		return out.send() == nil && out.reusable()
 	}
 
 	var cancel context.CancelFunc
@@ -181,8 +182,10 @@ func (c *client) handle(req *message.Request) bool {
 		cancel() // first: closes a server connection that is still busy
 		stopWatch()
 	}
+	x.noteBadChunk()
+	reusable := sent && out.reusable()
 	x.complete()
-	return sent && out.keepAlive
+	return reusable
 }
 
 // startBody runs before the first read of a request body.
@@ -218,6 +221,12 @@ type http1Answer struct {
 
 func (a *http1Answer) started() bool { return a.hasBytes }
 
+// reusable reports whether the connection can carry another request. After a
+// malformed message, the client may see its end elsewhere.
+func (a *http1Answer) reusable() bool {
+	return a.keepAlive && isClosed(a.bodyRead) && len(a.Request.Problems)+len(a.Response.Problems) == 0
+}
+
 func (a *http1Answer) send() error {
 	a.discardBody()
 	res := a.Response
@@ -236,7 +245,10 @@ func (a *http1Answer) send() error {
 		res.Header.Del("Transfer-Encoding") // HTTP/1.0 clients do not know chunks
 	}
 
-	a.keepAlive = a.keepAlive && len(res.Problems) == 0 && !http1.EndsWithConnection(res, a.method)
+	if err := http1.Check(&res.Message, slices.Concat(res.Problems, a.proxy.config.AllowProblems)); err != nil {
+		return err
+	}
+	a.keepAlive = a.keepAlive && len(a.Request.Problems)+len(res.Problems) == 0 && !http1.EndsWithConnection(res, a.method)
 	if local {
 		a.keepAlive = a.keepAlive && isClosed(a.bodyRead)
 		if !a.keepAlive {
@@ -331,14 +343,20 @@ func (c *client) matchHost(req *message.Request) {
 	if req.URL.Scheme == "https" {
 		port = "443"
 	}
+	target := withoutPort(req.URL.Host, port)
 	hosts := req.Header.Values("Host")
-	if len(hosts) == 1 && ascii.EqualFold(withoutPort(hosts[0], port), withoutPort(req.URL.Host, port)) {
-		return
+	differs := slices.ContainsFunc(hosts, func(host string) bool {
+		return !ascii.EqualFold(withoutPort(host, port), target)
+	})
+	problem := message.HostMismatch
+	if len(hosts) == 0 {
+		problem = message.MissingHost
 	}
-	if !c.proxy.config.AllowMalformed {
+	switch allowed := slices.Contains(c.proxy.config.AllowProblems, problem); {
+	case differs && allowed:
+		req.AddProblem(problem)
+	case !allowed && (differs || len(hosts) == 0):
 		req.Header.Set("Host", req.URL.Host)
-	} else if len(hosts) > 0 {
-		req.AddProblem(message.HostMismatch)
 	}
 }
 

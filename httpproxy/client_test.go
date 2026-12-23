@@ -20,18 +20,19 @@ func TestHostMismatch(t *testing.T) {
 	server, _, _ := echo(t)
 	host := strings.TrimPrefix(server.URL, "http://")
 	for name, tt := range map[string]struct {
-		allow        bool
+		allow        []message.Problem
 		header, want string
 		problem      bool
 	}{
-		"corrected":  {false, "Host: evil.example\r\n", host, false},
-		"kept":       {true, "Host: evil.example\r\n", "evil.example", true},
-		"equal":      {true, "Host: " + host + "\r\n", host, false},
-		"added":      {false, "", host, false},
-		"same bytes": {false, "hOST:  " + host + "\r\n", host, false},
+		"corrected":  {nil, "Host: evil.example\r\n", host, false},
+		"kept":       {[]message.Problem{message.HostMismatch}, "Host: evil.example\r\n", "evil.example", true},
+		"equal":      {message.AllProblems(), "Host: " + host + "\r\n", host, false},
+		"added":      {nil, "", host, false},
+		"left out":   {[]message.Problem{message.MissingHost}, "", "", false},
+		"same bytes": {nil, "hOST:  " + host + "\r\n", host, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := New(Config{AllowMalformed: tt.allow})
+			p := New(Config{AllowProblems: tt.allow})
 			var problems []message.Problem
 			var head string
 			p.OnRequest(func(ex *Exchange) error {
@@ -52,7 +53,7 @@ func TestHostMismatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := res.Header.Get("Got"); got != "GET / "+tt.want {
+			if got := res.Header.Get("Got"); got != strings.TrimSpace("GET / "+tt.want) {
 				t.Errorf("server got %q", got)
 			}
 			if (len(problems) > 0) != tt.problem {

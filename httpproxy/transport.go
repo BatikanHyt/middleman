@@ -71,9 +71,10 @@ type Transport struct {
 	// to some addresses. The default is a net.Dialer. DialTimeout applies to both.
 	Dial func(ctx context.Context, address string) (net.Conn, error)
 
-	// AllowMalformed accepts responses that break the rules of HTTP/1. See
-	// Config.AllowMalformed.
-	AllowMalformed bool
+	// AllowProblems accepts responses with these problems, and requests whose
+	// length headers were made wrong after they were received. See
+	// Config.AllowProblems.
+	AllowProblems []message.Problem
 
 	mu    sync.Mutex
 	idle  map[route][]*upstream // most recently used last
@@ -108,6 +109,9 @@ type upstream struct {
 func (t *Transport) RoundTrip(ctx context.Context, r *message.Request) (*message.Response, error) {
 	to, err := routeTo(ctx, r.URL)
 	if err != nil {
+		return nil, err
+	}
+	if err := http1.Check(&r.Message, slices.Concat(r.Problems, t.AllowProblems)); err != nil {
 		return nil, err
 	}
 
@@ -276,7 +280,7 @@ func (t *Transport) dial(ctx context.Context, to route, protocols []string) (net
 
 func (t *Transport) newUpstream(to route, conn net.Conn) *upstream {
 	l := &link{Conn: conn}
-	reader := http1.NewReader(l, http1.Options{MaxHeadBytes: t.MaxHeadBytes, AllowMalformed: t.AllowMalformed})
+	reader := http1.NewReader(l, http1.Options{MaxHeadBytes: t.MaxHeadBytes, AllowProblems: t.AllowProblems})
 	return &upstream{link: l, route: to, reader: reader}
 }
 
@@ -350,9 +354,15 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 
 	reusable := keepsAlive(&r.Message) && keepsAlive(&res.Message) &&
 		len(r.Problems)+len(res.Problems) == 0 && !http1.EndsWithConnection(res, r.Method)
+	requestBody, responseBody := r.Body, res.Body // hooks may replace them
 	u.reader.OnBody(nil, func(complete bool) {
 		complete = endsSoon(written) && writeErr == nil && complete
-		if stopCancel() && complete && reusable && u.reader.Buffered() == 0 {
+		badChunk := http1.HasBadChunk(responseBody)
+		if badChunk {
+			res.AddProblem(message.BadChunk)
+		}
+		badChunk = badChunk || http1.HasBadChunk(requestBody)
+		if stopCancel() && complete && reusable && !badChunk && u.reader.Buffered() == 0 {
 			t.put(u)
 		} else {
 			u.Close()

@@ -10,5 +10,5 @@ These are examples of vulnerabilities:
 - the proxy and a server disagree about where a request ends (request smuggling)
 - the traffic, login or certificate key of one client reaches another
 
-With `Config.AllowMalformed`, broken messages pass on purpose. That alone is not
-a vulnerability.
+Problems in `Config.AllowProblems` pass on purpose. That alone is not a
+vulnerability.

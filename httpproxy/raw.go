@@ -5,6 +5,7 @@ import (
 	"net/url"
 
 	"github.com/batikanhyt/middleman/http1"
+	"github.com/batikanhyt/middleman/message"
 )
 
 // RawConn is a connection for bytes that need not be valid HTTP. Its Reader
@@ -30,7 +31,7 @@ func (t *Transport) SendRaw(ctx context.Context, target *url.URL, data []byte) (
 	}
 	l := &link{Conn: conn}
 	c := &RawConn{
-		Reader: http1.NewReader(l, http1.Options{AllowMalformed: true}),
+		Reader: http1.NewReader(l, http1.Options{AllowProblems: message.AllProblems()}),
 		conn:   l,
 		stop:   context.AfterFunc(ctx, func() { l.Close() }),
 	}

@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -100,8 +99,7 @@ func (c *client) handleHTTP2(w http.ResponseWriter, r *http.Request) {
 	out := &http2Answer{w: w, x: x}
 	var user string
 	var refusal *message.Response
-	if len(req.Problems) > 0 && !c.proxy.config.AllowMalformed {
-		err := &http1.MalformedError{Problems: req.Problems}
+	if err := http1.Check(&req.Message, c.proxy.config.AllowProblems); err != nil {
 		refusal = message.NewResponse(400, err.Error()+"\n")
 	} else {
 		user, refusal = c.authorize(req)
@@ -200,11 +198,6 @@ func fromHTTPRequest(r *http.Request) *message.Request {
 		r.Header["Host"] = others
 	} else {
 		delete(r.Header, "Host")
-	}
-	for _, length := range r.Header["Content-Length"] {
-		if _, err := strconv.ParseUint(length, 10, 63); err != nil {
-			req.AddProblem(message.BadLength)
-		}
 	}
 
 	addHeader(&req.Header, r.Header)

@@ -13,7 +13,7 @@ Users come first in the README, contributors in [CONTRIBUTING.md](CONTRIBUTING.m
 ## Easy to get wrong
 
 - An HTTP/1 message keeps its exact bytes, except for what a hook changes and what the proxy must change, such as the request line, `Host` and proxy credentials. Don't replace the engine with `net/http`, which cleans messages.
-- Malformed messages are refused by default, because they allow request smuggling. With `AllowMalformed` they pass and are listed in `Problems`. Don't clean them up, and never loosen the default.
+- Malformed messages are refused by default, because they allow request smuggling. Those in `AllowProblems` pass and are listed in `Problems`. Don't clean them up, and never loosen the default. A connection that carried one is never used again.
 - A request hook that fails must block the request. Never let it through.
 - Input from the network must never cause a panic.
 - Every wait for a client or server needs a time limit, and everything kept in memory for them needs a size limit. If something may be unlimited, say so in its doc comment.

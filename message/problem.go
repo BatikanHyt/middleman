@@ -35,17 +35,35 @@ const (
 	// DuplicateHost: a request has more than one Host line.
 	DuplicateHost Problem = "duplicate Host"
 	// HostMismatch: Host differs from the host in the first line. Only a Proxy
-	// reports this.
+	// reports this, and unless it is allowed, a Proxy corrects Host instead of
+	// refusing the request.
 	HostMismatch Problem = "Host differs from target"
 	// ConflictingLength: Content-Length lines differ, or stand beside
 	// Transfer-Encoding.
 	ConflictingLength Problem = "conflicting body length"
-	// BadLength: a Content-Length is not a number, or too large.
+	// RepeatedLength: there are several Content-Length lines that agree.
+	RepeatedLength Problem = "repeated Content-Length"
+	// BadLength: a Content-Length is not a plain number, or too large. Numbers
+	// like "+5" and "5, 5" still count. If there is none, a request has no body,
+	// and a response ends with its connection.
 	BadLength Problem = "bad Content-Length"
 	// BadEncoding: a Transfer-Encoding is not exactly "chunked", or the message
 	// is HTTP/1.0.
 	BadEncoding Problem = "bad Transfer-Encoding"
+	// BadChunk: in a chunked body, a line ends without a carriage return or
+	// contains control characters, blanks follow a size, or a trailer line has no
+	// valid name. This is only known once that part of the body has been read.
+	BadChunk Problem = "bad chunk line"
 )
+
+// AllProblems returns every Problem, for programs that allow all of them.
+func AllProblems() []Problem {
+	return []Problem{
+		BadStartLine, BadVersion, BadTarget, BareLF, SpaceBeforeColon, FoldedLine,
+		NoColon, BadName, BadValue, MissingHost, DuplicateHost, HostMismatch,
+		ConflictingLength, RepeatedLength, BadLength, BadEncoding, BadChunk,
+	}
+}
 
 // AddProblem records p in m.Problems, once.
 func (m *Message) AddProblem(p Problem) {

@@ -35,20 +35,24 @@ func TestReadPipelined(t *testing.T) {
 	}
 }
 
+var allowAll = Options{AllowProblems: message.AllProblems()}
+
 var framingTests = []struct {
 	header   string
 	problem  message.Problem
-	request  framing // with AllowMalformed
+	request  framing // if the problem is allowed
 	response framing
 }{
 	{"", "", noBody, untilClose},
 	{"Content-Length: 0\r\n", "", noBody, noBody},
-	{"Content-Length: 5\r\nContent-Length: 5\r\n", "", fixedLength, fixedLength},
+	{"Content-Length: 5\r\nContent-Length: 5\r\n", message.RepeatedLength, fixedLength, fixedLength},
 	{"Transfer-Encoding: Chunked\r\n", "", chunked, chunked},
 	{"Content-Length: 5\r\nContent-Length: 6\r\n", message.ConflictingLength, fixedLength, fixedLength},
 	{"Content-Length: 5\r\nTransfer-Encoding: chunked\r\n", message.ConflictingLength, chunked, chunked},
-	{"Content-Length: +5\r\n", message.BadLength, noBody, untilClose},
-	{"Content-Length: 5, 5\r\n", message.BadLength, noBody, untilClose},
+	{"Content-Length: +5\r\n", message.BadLength, fixedLength, fixedLength},
+	{"Content-Length: 5, 5\r\n", message.BadLength, fixedLength, fixedLength},
+	{"Content-Length: 5, 6\r\n", message.ConflictingLength, fixedLength, fixedLength},
+	{"Content-Length: 0x5\r\n", message.BadLength, noBody, untilClose},
 	{"Content-Length: 9223372036854775808\r\n", message.BadLength, noBody, untilClose},
 	{"Transfer-Encoding: gzip, chunked\r\n", message.BadEncoding, chunked, chunked},
 	{"Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n", message.BadEncoding, chunked, chunked},
@@ -77,13 +81,12 @@ func TestFraming(t *testing.T) {
 			t.Errorf("%q: got %v, want %q", tt.header, err, tt.problem)
 		}
 
-		lenient := Options{AllowMalformed: true}
-		req, err := NewReader(strings.NewReader(request), lenient).ReadRequest()
+		req, err := NewReader(strings.NewReader(request), allowAll).ReadRequest()
 		if err != nil {
 			t.Fatal(err)
 		}
 		check("request "+tt.header, req.Body, tt.request)
-		res, err := NewReader(strings.NewReader(response), lenient).ReadResponse("GET")
+		res, err := NewReader(strings.NewReader(response), allowAll).ReadResponse("GET")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,14 +94,28 @@ func TestFraming(t *testing.T) {
 	}
 }
 
-// A line break too many before a response is a way to confuse proxies, so only
-// the lenient mode skips it.
+// Allowing one problem must not let another one in.
+func TestAllowOneProblem(t *testing.T) {
+	allowed := Options{AllowProblems: []message.Problem{message.BareLF}}
+	req, err := NewReader(strings.NewReader("GET / HTTP/1.1\nHost: h\r\n\r\n"), allowed).ReadRequest()
+	if err != nil || !slices.Equal(req.Problems, allowed.AllowProblems) {
+		t.Errorf("allowed: got %+v, %v", req, err)
+	}
+	_, err = NewReader(strings.NewReader("GET / HTTP/1.1\nHost : h\r\n\r\n"), allowed).ReadRequest()
+	var malformed *MalformedError
+	if !errors.As(err, &malformed) || !slices.Equal(malformed.Problems, []message.Problem{message.SpaceBeforeColon}) {
+		t.Errorf("not allowed: got %v", err)
+	}
+}
+
+// A line break too many before a response is a way to confuse proxies, so it is
+// only skipped if that is allowed.
 func TestEmptyLineBeforeResponse(t *testing.T) {
 	const input = "\r\nHTTP/1.1 204 No Content\r\n\r\n"
 	if _, err := NewReader(strings.NewReader(input), Options{}).ReadResponse("GET"); err == nil {
 		t.Error("strict mode accepts it")
 	}
-	res, err := NewReader(strings.NewReader(input), Options{AllowMalformed: true}).ReadResponse("GET")
+	res, err := NewReader(strings.NewReader(input), allowAll).ReadResponse("GET")
 	if err != nil || res.StatusCode != 204 || !slices.Contains(res.Problems, message.BadStartLine) {
 		t.Errorf("got %+v, %v", res, err)
 	}

@@ -15,6 +15,13 @@ import (
 	"github.com/batikanhyt/middleman/message"
 )
 
+func options(lenient bool) Options {
+	if lenient {
+		return allowAll
+	}
+	return Options{}
+}
+
 var requestSeeds = []string{
 	"GET / HTTP/1.1\r\nHost: h\r\n\r\n",
 	"\r\nGET http://h:80/a%2fb?q=1 HTTP/1.1\r\nHost: h:80\r\nA: 1\r\na:2 \r\n\r\nrest",
@@ -26,6 +33,7 @@ var requestSeeds = []string{
 	"POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n00A\r\n0123456789\r\n0\r\n\r\nrest",
 	"CONNECT h:443 HTTP/1.1\r\nHost: h:443\r\n\r\n\x16\x03\x01",
 	"OPTIONS * HTTP/1.0\r\n\r\n",
+	"POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n5 \nhello\r\n0\r\nbad\r\n\r\nrest",
 	"get  /a b HTTP/2.0\nHost : h\n folded\nno colon\n\n",
 }
 
@@ -62,7 +70,7 @@ func FuzzRequestRoundTrip(f *testing.F) {
 		f.Add(seed, true)
 	}
 	f.Fuzz(func(t *testing.T, input string, lenient bool) {
-		r := NewReader(strings.NewReader(input), Options{AllowMalformed: lenient})
+		r := NewReader(strings.NewReader(input), options(lenient))
 		req, err := r.ReadRequest()
 		if err != nil {
 			return
@@ -83,7 +91,7 @@ func FuzzResponseRoundTrip(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, input string, method uint8, lenient bool) {
 		asked := methods[int(method)%len(methods)]
-		r := NewReader(strings.NewReader(input), Options{AllowMalformed: lenient})
+		r := NewReader(strings.NewReader(input), options(lenient))
 		res, err := r.ReadResponse(asked)
 		if err != nil {
 			return
@@ -104,19 +112,19 @@ func FuzzSplitInput(f *testing.F) {
 		f.Add(seed, true, true)
 	}
 	f.Fuzz(func(t *testing.T, input string, lenient, response bool) {
-		read := func(src io.Reader) (head, body string, trailer []byte, rest string, failed bool) {
-			r := NewReader(src, Options{AllowMalformed: lenient})
+		read := func(src io.Reader) (head, body string, trailer []byte, rest string, problems []message.Problem) {
+			r := NewReader(src, options(lenient))
 			var m *message.Message
 			if response {
 				res, err := r.ReadResponse("GET")
 				if err != nil {
-					return "", "", nil, "", true
+					return "", "", nil, err.Error(), nil
 				}
 				m = &res.Message
 			} else {
 				req, err := r.ReadRequest()
 				if err != nil {
-					return "", "", nil, "", true
+					return "", "", nil, err.Error(), nil
 				}
 				m = &req.Message
 			}
@@ -124,18 +132,18 @@ func FuzzSplitInput(f *testing.F) {
 			if m.Body != nil {
 				var err error
 				if content, err = io.ReadAll(m.Body); err != nil {
-					return m.Raw(), string(content), nil, "", true
+					return m.Raw(), string(content), nil, err.Error(), m.Problems
 				}
 			}
 			after, _ := io.ReadAll(r.Rest())
 			trailer, _ = m.Trailer.AppendTo(nil)
-			return m.Raw(), string(content), trailer, string(after), false
+			return m.Raw(), string(content), trailer, string(after), m.Problems
 		}
-		head, body, trailer, rest, failed := read(strings.NewReader(input))
-		head2, body2, trailer2, rest2, failed2 := read(iotest.OneByteReader(strings.NewReader(input)))
-		if head != head2 || body != body2 || !bytes.Equal(trailer, trailer2) || rest != rest2 || failed != failed2 {
+		head, body, trailer, rest, problems := read(strings.NewReader(input))
+		head2, body2, trailer2, rest2, problems2 := read(iotest.OneByteReader(strings.NewReader(input)))
+		if head != head2 || body != body2 || !bytes.Equal(trailer, trailer2) || rest != rest2 || !slices.Equal(problems, problems2) {
 			t.Errorf("at once: %q %q %q %q %v\nby byte: %q %q %q %q %v",
-				head, body, trailer, rest, failed, head2, body2, trailer2, rest2, failed2)
+				head, body, trailer, rest, problems, head2, body2, trailer2, rest2, problems2)
 		}
 	})
 }

@@ -63,7 +63,7 @@ func New(config Config) *Proxy {
 	if own, ok := config.Transport.(*Transport); ok {
 		p.dialer = own
 	} else {
-		p.dialer = &Transport{TLS: config.UpstreamTLS, AllowMalformed: config.AllowMalformed}
+		p.dialer = &Transport{TLS: config.UpstreamTLS, AllowProblems: config.AllowProblems}
 	}
 	if p.transport == nil {
 		p.transport = p.dialer

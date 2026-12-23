@@ -25,10 +25,12 @@ type Config struct {
 	// LazyConnect, clients that can use HTTP/1.1 get HTTP/1.1.
 	LazyConnect bool
 
-	// AllowMalformed lets messages through that break the rules, for HTTP/1 byte
-	// for byte. Message.Problems says what is wrong with them. By default, bad
-	// requests get 400 and bad responses become 502.
-	AllowMalformed bool
+	// AllowProblems lets messages with these problems through, for HTTP/1 byte
+	// for byte, and lists what is wrong in Message.Problems. Connections that
+	// carried one are not used again. With any other problem, a request gets 400
+	// and a response becomes 502. That includes length headers that a hook made
+	// wrong. For security testing, use message.AllProblems.
+	AllowProblems []message.Problem
 
 	// Reverse makes the proxy a reverse proxy. For HTTPS, give Serve a listener
 	// from tls.NewListener; ca.Authority.GetCertificate can provide certificates.
@@ -40,7 +42,7 @@ type Config struct {
 	Authenticate func(*message.Request) (user string, err error)
 
 	// Transport sends the requests. The default is a Transport that uses
-	// UpstreamTLS and AllowMalformed. Another type of RoundTripper is only
+	// UpstreamTLS and AllowProblems. Another type of RoundTripper is only
 	// contacted for requests, as with LazyConnect, and tunnels that are passed
 	// through do not use it.
 	Transport   RoundTripper

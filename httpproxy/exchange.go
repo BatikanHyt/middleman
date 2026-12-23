@@ -2,8 +2,10 @@ package httpproxy
 
 import (
 	"context"
+	"io"
 	"time"
 
+	"github.com/batikanhyt/middleman/http1"
 	"github.com/batikanhyt/middleman/message"
 )
 
@@ -46,6 +48,16 @@ type exchange struct {
 	proxy     *Proxy
 	method    string // as the client sent it; hooks may change Request.Method
 	forwarded bool   // the request, with its body, was given to the transport
+
+	receivedBody io.Reader // of the request, or nil
+}
+
+// noteBadChunk lists a bad chunk of the request. The transport may still be
+// reading the body in another goroutine, which must not change Problems.
+func (x *exchange) noteBadChunk() {
+	if http1.HasBadChunk(x.receivedBody) {
+		x.Request.AddProblem(message.BadChunk)
+	}
 }
 
 // answer sends the response of an exchange to the client.
@@ -62,8 +74,9 @@ func (c *client) newExchange(req *message.Request) *exchange {
 			Request: req,
 			Started: time.Now(),
 		},
-		proxy:  c.proxy,
-		method: req.Method,
+		proxy:        c.proxy,
+		method:       req.Method,
+		receivedBody: req.Body,
 	}
 }
 
@@ -104,6 +117,7 @@ func (x *exchange) requestHooks() error {
 func (x *exchange) roundTrip() (err error) {
 	x.forwarded = true
 	x.Response, err = x.proxy.transport.RoundTrip(x.ctx, x.Request)
+	x.noteBadChunk()
 	return err
 }
 

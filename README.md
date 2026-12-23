@@ -133,10 +133,20 @@ you trust.
 
 ## Security testing
 
-- `Config.AllowMalformed` lets broken HTTP/1 messages through and lists what is
-  wrong in `Problems`. By default they are refused, because two programs that read
-  a message differently can be tricked into mixing up requests.
-- `Transport.SendRaw` sends exactly the bytes that you give it.
+Malformed messages are refused, because two programs that read a message
+differently can be tricked into mixing up requests. `Config.AllowProblems` lets the
+[problems](https://pkg.go.dev/github.com/batikanhyt/middleman/message#Problem) that
+you choose through, HTTP/1 byte for byte, and lists them in `Problems`:
+
+```go
+// One server sends lines that end without a carriage return.
+httpproxy.Config{AllowProblems: []message.Problem{message.BareLF}}
+
+// Security testing: allow everything.
+httpproxy.Config{AllowProblems: message.AllProblems()}
+```
+
+To send exactly the bytes that you give it, use `Transport.SendRaw`.
 
 ## Timeouts and size limits
 

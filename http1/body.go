@@ -23,7 +23,8 @@ const (
 	copySize      = 32 << 10
 )
 
-// ErrBodyMalformed means that the chunks of a body cannot be read.
+// ErrBodyMalformed means that the chunks of a body cannot be read, whatever is
+// allowed. Where allowing message.BadChunk may help, the error is a MalformedError.
 var ErrBodyMalformed = errors.New("http1: malformed body")
 
 var errBodyClosed = errors.New("http1: read on closed body")
@@ -53,11 +54,11 @@ const (
 
 // body reads one message body and never reads past its end.
 type body struct {
-	r       *bufio.Reader
-	framing framing
-	length  int64 // of a fixedLength body
-	trailer *message.Header
-	lenient bool
+	r             *bufio.Reader
+	framing       framing
+	length        int64 // of a fixedLength body
+	message       *message.Message
+	allowBadChunk bool
 
 	state     state
 	remaining int64  // content left in the chunk or the body
@@ -70,11 +71,19 @@ type body struct {
 	onStart  func()     // may be nil, runs before the first byte is read
 	onEnd    func(bool) // may be nil, see Reader.OnBody
 	ended    bool
+	badChunk atomic.Bool
 	complete atomic.Bool // set last, so that another goroutine can go on reading
 }
 
-func newBody(r *bufio.Reader, f framing, length int64, trailer *message.Header, lenient bool) *body {
-	b := &body{r: r, framing: f, length: length, trailer: trailer, lenient: lenient}
+// HasBadChunk reports whether message.BadChunk was found so far in a body that
+// came from a Reader. It may be called while another goroutine reads the body.
+func HasBadChunk(content io.Reader) bool {
+	b, ok := content.(*body)
+	return ok && b.badChunk.Load()
+}
+
+func newBody(r *bufio.Reader, f framing, length int64, m *message.Message, allowBadChunk bool) *body {
+	b := &body{r: r, framing: f, length: length, message: m, allowBadChunk: allowBadChunk}
 	switch f {
 	case noBody:
 		b.state = finished
@@ -311,8 +320,10 @@ func (b *body) parseLine(line []byte) error {
 	if !ok {
 		text = bytes.TrimSuffix(line, []byte("\n"))
 	}
-	if !b.lenient && (!ok || ascii.HasControl(text)) {
-		return ErrBodyMalformed
+	if !ok || ascii.HasControl(text) {
+		if err := b.foundBadChunk(); err != nil {
+			return err
+		}
 	}
 	switch b.state {
 	case inSizeLine:
@@ -333,19 +344,36 @@ func (b *body) parseLine(line []byte) error {
 	return nil
 }
 
+// foundBadChunk records the problem, or returns an error if it is not allowed.
+func (b *body) foundBadChunk() error {
+	if !b.allowBadChunk {
+		return &MalformedError{[]message.Problem{message.BadChunk}}
+	}
+	b.badChunk.Store(true)
+	if b.onEnd == nil {
+		b.message.AddProblem(message.BadChunk)
+	}
+	return nil
+}
+
 func (b *body) parseSize(text []byte) error {
 	digits := 0
 	for digits < len(text) && isHex(text[digits]) {
 		digits++
 	}
 	extension := bytes.TrimLeft(text[digits:], " \t")
-	b.overhead += len(extension)
-	if digits > 16 || len(extension) > 0 && extension[0] != ';' || b.overhead > maxExtensions {
+	b.overhead += len(text) - digits
+	size, err := strconv.ParseInt(string(text[:digits]), 16, 64)
+	if err != nil || digits > 16 {
 		return ErrBodyMalformed
 	}
-	size, err := strconv.ParseInt(string(text[:digits]), 16, 64)
-	if err != nil {
+	if len(extension) > 0 && extension[0] != ';' || b.overhead > maxExtensions {
 		return ErrBodyMalformed
+	}
+	if digits+len(extension) < len(text) {
+		if err := b.foundBadChunk(); err != nil {
+			return err
+		}
 	}
 	if size == 0 {
 		b.state = inTrailer
@@ -359,13 +387,15 @@ func (b *body) parseSize(text []byte) error {
 
 func (b *body) parseTrailer(text, line string) error {
 	name, value, found := strings.Cut(text, ":")
-	if !b.lenient && (!found || !ascii.IsToken(name)) {
-		return ErrBodyMalformed
+	if !found || !ascii.IsToken(name) {
+		if err := b.foundBadChunk(); err != nil {
+			return err
+		}
 	}
 	if !found {
 		name, value = "", text
 	}
-	b.trailer.AddRaw(ascii.Trim(name), ascii.Trim(value), line)
+	b.message.Trailer.AddRaw(ascii.Trim(name), ascii.Trim(value), line)
 	return nil
 }
 

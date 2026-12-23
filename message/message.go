@@ -17,7 +17,7 @@ type Message struct {
 	Header   Header
 	Body     io.ReadCloser // nil means no body
 	Trailer  Header        // filled once a chunked body was read to its end
-	Problems []Problem     // what is wrong with the message as received
+	Problems []Problem     // what is wrong with the message, if that was allowed
 
 	raw string
 	end string // the empty line after the header, as received

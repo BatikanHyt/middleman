@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/batikanhyt/middleman/message"
@@ -25,7 +26,8 @@ var (
 	ErrBodyUnread = errors.New("http1: previous body not fully read")
 )
 
-// MalformedError reports a message that breaks the rules of HTTP/1.
+// MalformedError reports a message that breaks the rules of HTTP/1 in ways that
+// were not allowed. Problems lists those.
 type MalformedError struct {
 	Problems []message.Problem
 }
@@ -44,10 +46,11 @@ type Options struct {
 	// MaxHeadBytes limits the start line and header together. The default is
 	// 256 KB, and a negative value means no limit.
 	MaxHeadBytes int
-	// AllowMalformed accepts messages that break the rules, and lists what is
-	// wrong in Message.Problems. Do not reuse a connection after such a message:
-	// the other side may see its end elsewhere.
-	AllowMalformed bool
+	// AllowProblems accepts messages with these problems, and lists what is wrong
+	// in Message.Problems. A message with any other problem is refused. Do not
+	// reuse a connection after a message with problems: the other side may see
+	// its end elsewhere.
+	AllowProblems []message.Problem
 }
 
 // Reader reads the messages of one connection in order. After an error other
@@ -75,13 +78,17 @@ func NewReader(r io.Reader, opts Options) *Reader {
 // while the caller reads Body. It returns io.EOF if the connection ends before
 // a request starts.
 func (r *Reader) ReadRequest() (*message.Request, error) {
-	head, _, err := r.readHead(true)
+	// Some old clients send an extra line break after a body.
+	head, skipped, err := r.readHead(true, r.allows(message.BareLF))
 	if err != nil {
 		return nil, err
 	}
 	req, err := message.ParseRequest(head)
 	if err != nil {
 		return nil, r.fail(err)
+	}
+	if skipped == "\n" {
+		req.AddProblem(message.BareLF)
 	}
 	f, length, problems := requestFraming(&req.Message)
 	if err := r.start(&req.Message, f, length, problems); err != nil {
@@ -94,7 +101,8 @@ func (r *Reader) ReadRequest() (*message.Request, error) {
 // to know whether a body follows. Interim responses such as 100 are returned
 // like any other.
 func (r *Reader) ReadResponse(requestMethod string) (*message.Response, error) {
-	head, skipped, err := r.readHead(r.opts.AllowMalformed)
+	skip := r.allows(message.BadStartLine)
+	head, skipped, err := r.readHead(skip, skip && r.allows(message.BareLF))
 	if err != nil {
 		return nil, err
 	}
@@ -102,8 +110,11 @@ func (r *Reader) ReadResponse(requestMethod string) (*message.Response, error) {
 	if err != nil {
 		return nil, r.fail(err)
 	}
-	if skipped {
+	if skipped != "" {
 		res.AddProblem(message.BadStartLine)
+	}
+	if skipped == "\n" {
+		res.AddProblem(message.BareLF)
 	}
 	f, length, problems := responseFraming(res, requestMethod)
 	if err := r.start(&res.Message, f, length, problems); err != nil {
@@ -124,6 +135,10 @@ func (r *Reader) Buffered() int { return r.r.Buffered() }
 // that, end is called once: with true when the whole body was consumed, so that
 // the connection can carry the next message, and with false when the body
 // failed or was closed early. Without a body, end(true) runs at once.
+//
+// The body may then be read by another goroutine than the one that uses the
+// message. So message.BadChunk is not added to its Problems any more, and
+// HasBadChunk tells instead.
 func (r *Reader) OnBody(start func(), end func(complete bool)) {
 	if r.body == nil {
 		end(true)
@@ -134,35 +149,34 @@ func (r *Reader) OnBody(start func(), end func(complete bool)) {
 
 // start checks the message and attaches its body.
 func (r *Reader) start(m *message.Message, f framing, length int64, problems []message.Problem) error {
-	for _, p := range problems {
-		m.AddProblem(p)
-	}
-	if len(m.Problems) > 0 && !r.opts.AllowMalformed {
-		return r.fail(&MalformedError{m.Problems})
+	if err := check(m, problems, r.opts.AllowProblems); err != nil {
+		return r.fail(err)
 	}
 	r.body = nil
 	if f != noBody {
-		r.body = newBody(r.r, f, length, &m.Trailer, r.opts.AllowMalformed)
+		r.body = newBody(r.r, f, length, m, r.allows(message.BadChunk))
 		m.Body = r.body
 	}
 	return nil
 }
 
+func (r *Reader) allows(p message.Problem) bool { return slices.Contains(r.opts.AllowProblems, p) }
+
 // readHead reads up to and including the empty line that ends a head. It can
-// skip one empty line before the head.
-func (r *Reader) readHead(skipEmptyLine bool) (head string, skipped bool, err error) {
+// skip one empty line before the head, if that is "\r\n" or "\n".
+func (r *Reader) readHead(skipCRLF, skipLF bool) (head, skipped string, err error) {
 	if r.err != nil {
-		return "", false, r.err
+		return "", "", r.err
 	}
 	if r.body != nil && !r.body.done() {
-		return "", false, ErrBodyUnread
+		return "", "", ErrBodyUnread
 	}
 	buf := r.scratch[:0]
 	lineStart := 0
 	for {
 		part, err := r.r.ReadSlice('\n')
 		if len(buf)+len(part) > r.opts.MaxHeadBytes {
-			return "", false, r.fail(ErrHeadTooLarge)
+			return "", "", r.fail(ErrHeadTooLarge)
 		}
 		buf = append(buf, part...)
 		if err == bufio.ErrBufferFull {
@@ -172,7 +186,7 @@ func (r *Reader) readHead(skipEmptyLine bool) (head string, skipped bool, err er
 			if err == io.EOF && len(buf) > 0 {
 				err = io.ErrUnexpectedEOF
 			}
-			return "", false, r.fail(err)
+			return "", "", r.fail(err)
 		}
 
 		line := buf[lineStart:]
@@ -181,9 +195,8 @@ func (r *Reader) readHead(skipEmptyLine bool) (head string, skipped bool, err er
 		if !crlf && string(line) != "\n" {
 			continue
 		}
-		if skipEmptyLine && len(buf) == len(line) && (crlf || r.opts.AllowMalformed) {
-			// Some old clients send an extra line break after a body.
-			skipEmptyLine, skipped = false, true
+		if skipped == "" && len(buf) == len(line) && (crlf && skipCRLF || !crlf && skipLF) {
+			skipped = string(line)
 			buf, lineStart = buf[:0], 0
 			continue
 		}

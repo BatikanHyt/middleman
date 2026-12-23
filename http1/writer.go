@@ -16,13 +16,17 @@ var ErrBodyLength = errors.New("http1: body does not match its headers")
 // http://host/path is sent as /path. It does not close r.Body.
 //
 // A body that came from a Reader and was not touched keeps its exact bytes.
-// If the head is not valid, nothing is written.
+// If the head is not valid, nothing is written. That includes problems with the
+// length of the body that are not in r.Problems, see Check.
 func WriteRequest(w io.Writer, r *message.Request, originForm bool) error {
 	head, err := r.AppendHead(headBuffer(&r.Message), originForm)
 	if err != nil {
 		return err
 	}
-	f, length, _ := requestFraming(&r.Message)
+	f, length, problems := requestFraming(&r.Message)
+	if err := check(&r.Message, problems, r.Problems); err != nil {
+		return err
+	}
 	return write(w, head, &r.Message, f, length)
 }
 
@@ -31,17 +35,21 @@ func WriteRequest(w io.Writer, r *message.Request, originForm bool) error {
 // caller closes the connection.
 //
 // A body that came from a Reader and was not touched keeps its exact bytes.
-// If the head is not valid, nothing is written.
+// If the head is not valid, nothing is written. That includes problems with the
+// length of the body that are not in r.Problems, see Check.
 func WriteResponse(w io.Writer, r *message.Response, requestMethod string) error {
 	head, err := r.AppendHead(headBuffer(&r.Message))
 	if err != nil {
+		return err
+	}
+	f, length, problems := responseFraming(r, requestMethod)
+	if err := check(&r.Message, problems, r.Problems); err != nil {
 		return err
 	}
 	if neverHasBody(r.StatusCode, requestMethod) {
 		_, err := w.Write(head)
 		return err
 	}
-	f, length, _ := responseFraming(r, requestMethod)
 	return write(w, head, &r.Message, f, length)
 }
 

@@ -16,7 +16,7 @@ const chunkedRequest = "POST / HTTP/1.1\r\nhOST:  h\r\nTransfer-Encoding: chunke
 // send reads a request, changes it and writes it.
 func send(t *testing.T, input string, edit func(*message.Request)) (string, error) {
 	t.Helper()
-	req, err := NewReader(strings.NewReader(input), Options{AllowMalformed: true}).ReadRequest()
+	req, err := NewReader(strings.NewReader(input), allowAll).ReadRequest()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestWriteExact(t *testing.T) {
 			t.Errorf("got %q, %v, want %q", got, err, request)
 		}
 		response := "HTTP/1.1 200\r\n" + tt.header + "\r\n" + bodies[tt.response]
-		res, err := NewReader(strings.NewReader(response), Options{AllowMalformed: true}).ReadResponse("GET")
+		res, err := NewReader(strings.NewReader(response), allowAll).ReadResponse("GET")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,6 +114,24 @@ func TestWriteWrongLength(t *testing.T) {
 		})
 		if !errors.Is(err, ErrBodyLength) {
 			t.Errorf("length %q: got %v", length, err)
+		}
+	}
+}
+
+// A hook that adds a second length header would make the message end in two
+// places. The problems that were allowed when it was received may stay.
+func TestWriteNewLengthProblem(t *testing.T) {
+	var malformed *MalformedError
+	got, err := send(t, chunkedRequest+chunkedHello, func(r *message.Request) { r.Header.Set("Content-Length", "5") })
+	if !errors.As(err, &malformed) || got != "" {
+		t.Errorf("request: got %q, %v", got, err)
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		res := message.NewResponse(200, "hello")
+		res.Header.Add("Content-Length", "6")
+		var out strings.Builder
+		if err := WriteResponse(&out, res, method); !errors.As(err, &malformed) || out.Len() > 0 {
+			t.Errorf("response to %s: got %q, %v", method, out.String(), err)
 		}
 	}
 }
