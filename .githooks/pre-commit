@@ -1,0 +1,20 @@
+#!/bin/sh
+# Formats and fixes the Go code of a commit. See CONTRIBUTING.md.
+set -e
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR -- '*.go')
+[ -n "$staged" ] || exit 0
+
+if ! command -v golangci-lint >/dev/null; then
+	echo "golangci-lint is missing, see CONTRIBUTING.md" >&2
+	exit 1
+fi
+
+# With changes that are not staged, a fix could pull them into the commit. So
+# then this only checks.
+if ! git diff --quiet -- '*.go'; then
+	echo "Some Go changes are not staged: checking without fixing."
+	exec golangci-lint run ./...
+fi
+golangci-lint run --fix ./...
+git add -u -- '*.go'
