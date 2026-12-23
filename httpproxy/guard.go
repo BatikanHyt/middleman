@@ -92,14 +92,21 @@ func (g *guard) try(hook func() error) (failed bool) {
 }
 
 func (g *guard) noteFailure(err error) {
-	log := g.proxy.errorLog()
+	g.logFailure(err)
+	g.countFailure()
+}
+
+func (g *guard) logFailure(err error) {
 	details := []any{"plugin", g.plugin, "err", err}
 	if caught, ok := errors.AsType[*panicError](err); ok {
 		details = append(details, "stack", string(caught.stack))
 	}
-	log.Error("httpproxy: plugin failed, going on without it", details...)
+	g.proxy.errorLog().Error("httpproxy: plugin failed, going on without it", details...)
+}
+
+func (g *guard) countFailure() {
 	if g.failed() {
-		log.Error("httpproxy: plugin keeps failing and is skipped", "plugin", g.plugin, "for", g.skip)
+		g.proxy.errorLog().Error("httpproxy: plugin keeps failing and is skipped", "plugin", g.plugin, "for", g.skip)
 	}
 }
 
@@ -176,8 +183,9 @@ func (g *guard) response(hook func(*Exchange) error) func(*Exchange) error {
 
 func (g *guard) onError(hook func(*Exchange, error)) func(*Exchange, error) {
 	return func(ex *Exchange, err error) {
-		if g.response(func(ex *Exchange) error { hook(ex, err); return nil })(ex) != nil {
+		if err := g.response(func(ex *Exchange) error { hook(ex, err); return nil })(ex); err != nil {
 			// The start of the body is lost, so the client gets the standard 502.
+			g.logFailure(err)
 			g.proxy.catch(ex.Response.Body.Close)
 			ex.Response = nil
 		}
@@ -199,9 +207,7 @@ func (g *guard) exchange(ex *Exchange, m *message.Message, hook func(*Exchange) 
 		s.keep()
 		return nil
 	}
-	if saved.ctx.Err() == nil { // otherwise the client has left, and the hook noticed
-		g.noteFailure(err)
-	}
+	left := saved.ctx.Err() != nil // then the hook noticed that, and is not to blame
 	if ex.Response != nil && ex.Response != saved.Response && ex.Response.Body != nil {
 		g.proxy.catch(ex.Response.Body.Close)
 	}
@@ -211,10 +217,18 @@ func (g *guard) exchange(ex *Exchange, m *message.Message, hook func(*Exchange) 
 	if discarded != nil {
 		g.proxy.catch(discarded.Close)
 	}
+	var lost error
 	if undoErr != nil {
-		return fmt.Errorf("%w: %w", undoErr, err)
+		lost = fmt.Errorf("%w: %s: %w", undoErr, g.plugin, err)
 	}
-	return nil
+	switch {
+	case left:
+	case lost != nil:
+		g.countFailure() // the exchange fails, and that is logged
+	default:
+		g.noteFailure(err)
+	}
+	return lost
 }
 
 // breaker skips a hook that keeps failing.

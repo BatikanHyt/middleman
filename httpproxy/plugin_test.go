@@ -274,14 +274,18 @@ func TestFailureIsLogged(t *testing.T) {
 		"database is gone": func(*Exchange) error { return errors.New("database is gone") },
 		"plugin_test.go":   func(*Exchange) error { panic("bug") }, // from the stack
 		"longer than":      func(ex *Exchange) error { <-ex.Context().Done(); return nil },
+		"MaxBodyCopy": func(ex *Exchange) error { // this one cannot be undone
+			ex.Request.ReadBody(10)
+			return errors.New("bug")
+		},
 	} {
 		var log bytes.Buffer
 		p := New(Config{Logger: slog.New(slog.NewTextHandler(&log, nil))})
-		p.UseWith(PluginSettings{ContinueOnFailure: true, Timeout: 50 * time.Millisecond}, pluginFunc(func(p *Proxy) {
+		p.UseWith(PluginSettings{ContinueOnFailure: true, MaxBodyCopy: 1, Timeout: 50 * time.Millisecond}, pluginFunc(func(p *Proxy) {
 			p.OnRequest(hook)
 		}))
 		_, client := start(t, p)
-		do(t, client, "GET", server.URL, "")
+		do(t, client, "POST", server.URL, "body")
 		p.Close()
 		got := log.String()
 		if strings.Count(got, "\n") != 1 || !strings.Contains(got, "pluginFunc") || !strings.Contains(got, want) {
