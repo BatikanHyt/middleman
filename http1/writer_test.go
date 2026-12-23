@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/batikanhyt/middleman/message"
 )
@@ -167,6 +168,19 @@ func TestWriteStreams(t *testing.T) {
 			if _, err := io.ReadFull(server, got); err != nil || string(got) != piece {
 				t.Errorf("%s: got %q, %v, want %q", name, got, err, piece)
 			}
+		}
+	}
+}
+
+// A body that fails in place of ending may be incomplete, even if it has as many
+// bytes as the header says.
+func TestWriteBodyFailsAtEnd(t *testing.T) {
+	broken := errors.New("broken")
+	for _, content := range []string{"", "hello"} {
+		res := message.NewResponse(200, content)
+		res.Body = io.NopCloser(io.MultiReader(strings.NewReader(content), iotest.ErrReader(broken)))
+		if err := WriteResponse(io.Discard, res, "GET"); !errors.Is(err, broken) {
+			t.Errorf("%q: got %v", content, err)
 		}
 	}
 }

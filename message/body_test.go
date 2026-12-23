@@ -124,8 +124,8 @@ func TestDecodedBody(t *testing.T) {
 	}
 	m, _ := withBody("x")
 	m.Header.Add("Content-Encoding", "br")
-	if _, err := m.DecodedBody(100); !errors.Is(err, ErrUnknownEncoding) {
-		t.Errorf("br: %v", err)
+	if _, err := m.DecodedBody(100); !errors.Is(err, ErrUnknownEncoding) || strings.Contains(err.Error(), "br") {
+		t.Errorf("br: %v", err) // the proxy logs it, and logs never have header values
 	}
 }
 

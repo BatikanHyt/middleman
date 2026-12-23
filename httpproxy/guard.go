@@ -160,7 +160,11 @@ func (g *guard) response(hook func(*Exchange) error) func(*Exchange) error {
 
 func (g *guard) error(hook func(*Exchange, error)) func(*Exchange, error) {
 	return func(ex *Exchange, err error) {
-		g.response(func(ex *Exchange) error { hook(ex, err); return nil })(ex)
+		if g.response(func(ex *Exchange) error { hook(ex, err); return nil })(ex) != nil {
+			// The start of the body is lost, so the client gets the standard 502.
+			g.proxy.catch(ex.Response.Body.Close)
+			ex.Response = nil
+		}
 	}
 }
 

@@ -200,3 +200,22 @@ func TestSelfWithOwnTransport(t *testing.T) {
 		t.Errorf("status %d", res.StatusCode)
 	}
 }
+
+// Only responses such as 100 are followed by another one. Waiting for one after
+// a response without a readable status would end in a timeout.
+func TestInterimResponse(t *testing.T) {
+	const ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
+	for response, want := range map[string]int{
+		"HTTP/1.1 103 Early Hints\r\n\r\n" + ok:          200,
+		"HTTP/1.1 OK\r\nContent-Length: 2\r\n\r\nhi":     0,
+		"HTTP/1.1 099 OK\r\nContent-Length: 2\r\n\r\nhi": 99,
+	} {
+		server, _, _ := answering(t, response)
+		target, _ := url.Parse(server)
+		transport := &Transport{AllowProblems: message.AllProblems(), ResponseTimeout: time.Second}
+		res, err := transport.RoundTrip(t.Context(), &message.Request{Method: "GET", URL: target})
+		if err != nil || res.StatusCode != want {
+			t.Errorf("%q: got %+v, %v", response, res, err)
+		}
+	}
+}

@@ -184,6 +184,7 @@ func TestOddStatusLines(t *testing.T) {
 		"HTTP/1.1  200 OK":    {200, "OK", BadStartLine},
 		"HTTP/1.1 2000 Large": {0, "2000 Large", BadStartLine},
 		"HTTP/1.1 +20 Sign":   {0, "+20 Sign", BadStartLine},
+		"HTTP/1.1 099 Low":    {99, "Low", BadStartLine},
 		"HTTP/1.1 Not Found":  {0, "Not Found", BadStartLine},
 		"HTTP/1.1":            {0, "", BadStartLine},
 	} {
@@ -290,6 +291,16 @@ func TestCutOffHeads(t *testing.T) {
 			if err != nil || !strings.Contains(string(got), "\r\nNew: 1\r\n") {
 				t.Errorf("%q: got %q, %v", head[:i], got, err)
 			}
+		}
+	}
+}
+
+// These responses end with their head. A length would be wrong or, for 304, say
+// that the page is empty.
+func TestNewResponseWithoutBody(t *testing.T) {
+	for _, status := range []int{100, 204, 304} {
+		if r := NewResponse(status, "text"); r.Body != nil || r.Header.Len() > 0 {
+			t.Errorf("%d: header %+v, body %v", status, r.Header, r.Body)
 		}
 	}
 }

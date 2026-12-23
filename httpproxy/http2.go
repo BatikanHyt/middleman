@@ -119,8 +119,8 @@ func (c *client) handleHTTP2(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	sent := x.run(out)
 	x.complete()
-	if !sent && out.started() {
-		panic(http.ErrAbortHandler) // tells the client that the body is incomplete
+	if !sent {
+		panic(http.ErrAbortHandler) // otherwise the client sees a complete response
 	}
 }
 
@@ -143,6 +143,9 @@ func (a *http2Answer) send() error {
 	}
 	if res.StatusCode < 200 || res.StatusCode > 999 {
 		return message.ErrInvalidField
+	}
+	if err := http1.Check(&res.Message, slices.Concat(res.Problems, a.x.proxy.config.AllowProblems)); err != nil {
+		return err
 	}
 	header := a.w.Header()
 	header["Date"], header["Content-Type"] = nil, nil // do not add them

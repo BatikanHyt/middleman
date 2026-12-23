@@ -157,3 +157,18 @@ func silent(t *testing.T, read bool) string {
 type zeros struct{}
 
 func (zeros) Read(p []byte) (int, error) { return len(p), nil }
+
+// exchangeRaw sends request and returns all bytes that come back. The connection
+// must end, or a second passes.
+func exchangeRaw(t *testing.T, address, request string) string {
+	t.Helper()
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(time.Second))
+	io.WriteString(conn, request)
+	got, _ := io.ReadAll(conn)
+	return string(got)
+}

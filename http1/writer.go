@@ -57,7 +57,11 @@ func headBuffer(m *message.Message) []byte { return make([]byte, 0, len(m.Raw())
 
 func write(w io.Writer, head []byte, m *message.Message, f framing, length int64) error {
 	// Without a body in the header, sending the head would complete the message.
-	if f == noBody && !isEmpty(m.Body) || f == fixedLength && m.Body == nil {
+	if f == noBody {
+		if err := expectEnd(m.Body); err != nil {
+			return err
+		}
+	} else if f == fixedLength && m.Body == nil {
 		return ErrBodyLength
 	}
 	// The original bytes only fit if no hook changed the length headers.
@@ -120,10 +124,10 @@ func writeFixed(w io.Writer, body io.Reader, length int64) error {
 	if err := writeAll(w, limited); err != nil {
 		return err
 	}
-	if limited.N > 0 || !isEmpty(body) {
+	if limited.N > 0 {
 		return ErrBodyLength
 	}
-	return nil
+	return expectEnd(body)
 }
 
 func writeAll(w io.Writer, body io.Reader) error {
@@ -148,12 +152,18 @@ func writeAll(w io.Writer, body io.Reader) error {
 	}
 }
 
-// isEmpty reports whether nothing is left in body. It consumes a byte.
-func isEmpty(body io.Reader) bool {
+// expectEnd returns an error if body goes on or fails.
+func expectEnd(body io.Reader) error {
 	if body == nil {
-		return true
+		return nil
 	}
 	var b [1]byte
-	n, _ := io.ReadFull(body, b[:])
-	return n == 0
+	switch _, err := io.ReadFull(body, b[:]); err {
+	case nil:
+		return ErrBodyLength
+	case io.EOF:
+		return nil
+	default:
+		return err
+	}
 }

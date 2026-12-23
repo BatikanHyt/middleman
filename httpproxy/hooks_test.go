@@ -1,9 +1,12 @@
 package httpproxy
 
 import (
+	"io"
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/batikanhyt/middleman/message"
 )
 
 // panicking is a body that a buggy hook could set.
@@ -11,7 +14,7 @@ type panicking struct{}
 
 func (panicking) Read([]byte) (int, error) { panic("bug") }
 
-func (panicking) Close() error { return nil }
+func (panicking) Close() error { panic("bug") }
 
 // A bug in a hook must fail its own exchange, end that exchange properly, and
 // leave the proxy running. The server must not see a request that a hook failed
@@ -141,5 +144,51 @@ func TestContextInOnComplete(t *testing.T) {
 		}
 		p.Close()
 		<-ended
+	}
+}
+
+// Once the client has a part of a response, an error page would end up in the
+// middle of it.
+func TestResponseBodyPanics(t *testing.T) {
+	target, _, _ := answering(t, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+	p := New(quiet())
+	p.OnResponse(func(ex *Exchange) error {
+		ex.Response.SetBodyStream(struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(strings.NewReader("part"), panicking{}), io.NopCloser(nil)})
+		return nil
+	})
+	address, _ := start(t, p)
+	if got := exchangeRaw(t, address, "GET "+target+"/ HTTP/1.1\r\nHost: h\r\n\r\n"); !strings.HasSuffix(got, "\r\n\r\n4\r\npart\r\n") {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A response that cannot be sent must become an error for the client, and never
+// an empty 200.
+func TestUnsendableResponse(t *testing.T) {
+	for _, http2 := range []bool{false, true} {
+		server := secure(t, http2)
+		authority := newCA(t)
+		p := New(Config{CA: authority, UpstreamTLS: trusting(server), Logger: quiet().Logger})
+		p.OnResponse(func(ex *Exchange) error {
+			ex.Response.SetBody([]byte("hello"))
+			ex.Response.Header.Add("Content-Length", "5")
+			return nil
+		})
+		p.OnError(func(ex *Exchange, _ error) {
+			if ex.Request.URL.Path == "/no-status" {
+				ex.Response = message.NewResponse(1000, "")
+			}
+		})
+		_, client := start(t, p)
+		trust(client, authority.Certificate(), http2)
+		if res, _ := do(t, client, "GET", server.URL+"/two-lengths", ""); res.StatusCode != 502 {
+			t.Errorf("http2 %v: status %d", http2, res.StatusCode)
+		}
+		if res, err := client.Get(server.URL + "/no-status"); err == nil {
+			t.Errorf("http2 %v: got %+v", http2, res)
+		}
 	}
 }

@@ -178,3 +178,19 @@ func TestRawClient(t *testing.T) {
 		conn.Close()
 	}
 }
+
+// A hook can answer with only a status. The client must not wait for a body, and
+// 204 must not have a length.
+func TestAnswerWithoutBody(t *testing.T) {
+	for status, want := range map[int]string{
+		200: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+		204: "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+	} {
+		p := New(Config{})
+		p.OnRequest(func(ex *Exchange) error { ex.Response = &message.Response{StatusCode: status}; return nil })
+		address, _ := start(t, p)
+		if got := exchangeRaw(t, address, "GET http://h/ HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"); got != want {
+			t.Errorf("got %q", got)
+		}
+	}
+}

@@ -30,9 +30,13 @@ type statusLine struct {
 }
 
 // NewResponse returns a response with a plain text body, for example to answer a
-// request without sending it to the server.
+// request without sending it to the server. With a status that never has a body,
+// which are 1xx, 204 and 304, body is ignored.
 func NewResponse(status int, body string) *Response {
 	r := &Response{StatusCode: status}
+	if status/100 == 1 || status == http.StatusNoContent || status == http.StatusNotModified {
+		return r
+	}
 	if body != "" {
 		r.Header.Add("Content-Type", "text/plain; charset=utf-8")
 	}
@@ -57,6 +61,9 @@ func ParseResponse(head string) (*Response, error) {
 	if err != nil || len(code) != 3 {
 		r.AddProblem(BadStartLine)
 		status, code, reason = 0, "", after
+	}
+	if code != "" && status < 100 {
+		r.AddProblem(BadStartLine)
 	}
 	canonical := proto + " " + code
 	if code != "" && line != canonical && !strings.HasPrefix(line, canonical+" ") || ascii.HasControl(reason) {

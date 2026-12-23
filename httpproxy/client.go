@@ -215,11 +215,11 @@ type http1Answer struct {
 	bodyRead  <-chan struct{} // closed when that body was fully read
 	http10    bool
 	keepAlive bool
-	hasBytes  bool
+	before    int64              // bytes written on the connection before the response
 	upgraded  io.ReadWriteCloser // the server connection after a 101 response
 }
 
-func (a *http1Answer) started() bool { return a.hasBytes }
+func (a *http1Answer) started() bool { return a.client.stream.written.Load() > a.before }
 
 // reusable reports whether the connection can carry another request. After a
 // malformed message, the client may see its end elsewhere.
@@ -229,6 +229,7 @@ func (a *http1Answer) reusable() bool {
 
 func (a *http1Answer) send() error {
 	a.discardBody()
+	a.before = a.client.stream.written.Load()
 	res := a.Response
 	local := res.Raw() == ""
 	if res.StatusCode == 101 {
@@ -238,15 +239,15 @@ func (a *http1Answer) send() error {
 		defer res.Body.Close()
 	}
 
-	if local && res.Body == nil && !res.Header.Has("Content-Length") && !res.Header.Has("Transfer-Encoding") {
-		res.SetBody(nil) // says that there is no body, so the connection stays open
-	}
 	if a.http10 && res.Header.Has("Transfer-Encoding") {
 		res.Header.Del("Transfer-Encoding") // HTTP/1.0 clients do not know chunks
 	}
 
 	if err := http1.Check(&res.Message, slices.Concat(res.Problems, a.proxy.config.AllowProblems)); err != nil {
 		return err
+	}
+	if local && res.Body == nil && len(res.Problems) == 0 && http1.EndsWithConnection(res, a.method) {
+		res.SetBody(nil) // says that there is no body, so the connection stays open
 	}
 	a.keepAlive = a.keepAlive && len(a.Request.Problems)+len(res.Problems) == 0 && !http1.EndsWithConnection(res, a.method)
 	if local {
@@ -260,10 +261,7 @@ func (a *http1Answer) send() error {
 		a.keepAlive = a.keepAlive && keepsAlive(&res.Message) && (!a.http10 || hasToken(&res.Message, "keep-alive"))
 	}
 
-	before := a.client.stream.written.Load()
-	err := http1.WriteResponse(a.client.stream, res, a.method)
-	a.hasBytes = a.client.stream.written.Load() > before
-	return err
+	return http1.WriteResponse(a.client.stream, res, a.method)
 }
 
 // discardBody skips a request body that was not sent on.

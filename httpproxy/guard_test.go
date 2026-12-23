@@ -114,3 +114,22 @@ func TestUndoDuringRead(t *testing.T) {
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// If a plugin has read the start of an error page and fails, the client must not
+// get only the rest.
+func TestGuardLosesErrorPage(t *testing.T) {
+	page := &closable{Reader: strings.NewReader("abcdefghij")}
+	p := New(quiet())
+	p.OnRequest(func(*Exchange) error { return errors.New("blocked") })
+	p.OnError(func(ex *Exchange, _ error) {
+		ex.Response = message.NewResponse(403, "")
+		ex.Response.SetBodyStream(page)
+	})
+	p.UseWith(PluginSettings{ContinueOnFailure: true, MaxBodyCopy: 2}, pluginFunc(func(p *Proxy) {
+		p.OnError(func(ex *Exchange, _ error) { ex.Response.ReadBody(6); panic("bug") })
+	}))
+	_, client := start(t, p)
+	if res, got := do(t, client, "GET", "http://h/", ""); res.StatusCode != 502 || page.closed != 1 {
+		t.Errorf("status %d, body %q, closed %d times", res.StatusCode, got, page.closed)
+	}
+}

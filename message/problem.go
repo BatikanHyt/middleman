@@ -10,7 +10,7 @@ type Problem string
 const (
 	// BadStartLine: the parts are not separated by single spaces, the method is
 	// not a valid name, the reason contains control characters, or there is no
-	// status code. An empty line before a response counts too.
+	// status code from 100 to 999. An empty line before a response counts too.
 	BadStartLine Problem = "bad start line"
 	// BadVersion: not exactly HTTP/1.0 or HTTP/1.1. Proto holds the version as sent.
 	BadVersion Problem = "bad version"

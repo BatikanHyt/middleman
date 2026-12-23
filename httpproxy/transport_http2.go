@@ -120,6 +120,8 @@ type sentBody struct {
 	to   http.Header // has the announced names; net/http sends no others
 }
 
+func (b *sentBody) Close() error { return catch(b.ReadCloser.Close) }
+
 func (b *sentBody) Read(p []byte) (n int, err error) {
 	err = catch(func() (err error) {
 		n, err = b.ReadCloser.Read(p)

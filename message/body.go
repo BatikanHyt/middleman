@@ -52,7 +52,7 @@ func (m *Message) ReadBody(limit int64) ([]byte, error) {
 // both the encoded and the decoded size.
 func (m *Message) DecodedBody(limit int64) ([]byte, error) {
 	var decode func([]byte) (io.Reader, error)
-	switch encoding := strings.Join(m.Header.Values("Content-Encoding"), ","); strings.ToLower(encoding) {
+	switch strings.ToLower(strings.Join(m.Header.Values("Content-Encoding"), ",")) {
 	case "", "identity":
 		return m.ReadBody(limit)
 	case "gzip", "x-gzip":
@@ -60,7 +60,7 @@ func (m *Message) DecodedBody(limit int64) ([]byte, error) {
 	case "deflate":
 		decode = inflate
 	default:
-		return nil, fmt.Errorf("%w: %q", ErrUnknownEncoding, encoding)
+		return nil, ErrUnknownEncoding
 	}
 
 	data, err := m.ReadBody(limit)

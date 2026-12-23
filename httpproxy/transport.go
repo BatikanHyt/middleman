@@ -397,7 +397,7 @@ func (u *upstream) readResponse(r *message.Request) (*message.Response, error) {
 		if res.StatusCode == 101 && !r.Header.Has("Upgrade") {
 			return nil, errors.New("server switched protocols without being asked")
 		}
-		if res.StatusCode >= 200 || res.StatusCode == 101 {
+		if res.StatusCode/100 != 1 || res.StatusCode == 101 {
 			return res, nil
 		}
 	}
