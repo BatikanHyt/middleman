@@ -46,12 +46,21 @@ type Config struct {
 	Transport   RoundTripper
 	UpstreamTLS *tls.Config
 
-	MaxHeadBytes int           // limit for a request head; default 256 KB
-	HeadTimeout  time.Duration // to receive a request head; default 30 s
-	IdleTimeout  time.Duration // between requests of a client; default 90 s
+	// The limits below protect the proxy from clients that send too much or
+	// hold connections open. Zero means the default, and a negative value means
+	// no limit.
+
+	MaxHeadBytes        int // of a request head; default 256 KB
+	MaxWebSocketMessage int // in bytes, with an OnWebSocketMessage hook; default 32 MB
+
+	// HeadTimeout is how long a client may take to send a request head, and for
+	// a TLS handshake. When HTTPS is intercepted, that includes connecting to
+	// the server. The default is 30 seconds.
+	HeadTimeout time.Duration
+	IdleTimeout time.Duration // between requests of a client; default 90 s
 	// StallTimeout is how long a client may take none of the data that is ready
 	// for it, as when a download is paused, or send nothing in the middle of a
-	// request body. The default is 5 minutes, and a negative value means no limit.
+	// request body. The default is 5 minutes.
 	StallTimeout time.Duration
 
 	// Logger gets failures, but never headers or bodies. The default is silent.
@@ -68,13 +77,6 @@ type Reverse struct {
 	// SetForwarded adds X-Forwarded-For, -Host and -Proto. Such headers from the
 	// client are always removed, because clients can forge them.
 	SetForwarded bool
-}
-
-func (c *Config) maxHead() int {
-	if c.MaxHeadBytes > 0 {
-		return c.MaxHeadBytes
-	}
-	return 256 << 10
 }
 
 func (c *Config) check() error {

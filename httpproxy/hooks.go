@@ -54,8 +54,8 @@ func (p *Proxy) OnTunnelError(hook func(*Tunnel, error)) {
 
 // OnWebSocketMessage adds a hook that can change or drop WebSocket messages. The
 // Exchange is the one that opened the WebSocket. OnComplete runs when the
-// WebSocket closes. A message over 32 MB ends the connection. How long a
-// WebSocket stays silent has no limit.
+// WebSocket closes. A message over Config.MaxWebSocketMessage ends the
+// connection. How long a WebSocket stays silent has no limit.
 func (p *Proxy) OnWebSocketMessage(hook func(*Exchange, *WebSocketMessage)) {
 	p.onWebSocketMessage = append(p.onWebSocketMessage, hook)
 }

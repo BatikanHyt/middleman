@@ -14,4 +14,5 @@ The first release will contain:
 - plugins, which are groups of hooks that anyone can publish
 - HTTP/1 messages that pass byte for byte unless you change them
 - malformed messages and raw requests for security testing
-- limits for the size of a request head and for every wait in an exchange
+- limits for the size of heads and WebSocket messages and for slow clients and
+  servers, which you can change or turn off

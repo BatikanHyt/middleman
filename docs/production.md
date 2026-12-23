@@ -49,15 +49,16 @@ A hook that allows or blocks hosts must cover three places:
 
 ## Limits
 
-- The [timeouts and size limits](../README.md#timeouts-and-size-limits) are always
-  on. Lower them if you know your traffic.
+- The [timeouts and size limits](../README.md#timeouts-and-size-limits) are on by
+  default. Lower them if you know your traffic, and do not turn them off when
+  strangers can reach the proxy.
 - Limit the number of clients with `netutil.LimitListener`. Each client also needs
   an open file, and most need a second one for the server. Raise `ulimit -n` for
   many clients.
 - `ReadBody` and `DecodedBody` hold a body in memory. Pass a limit that fits the
   number of requests at the same time.
 - With an `OnWebSocketMessage` hook, a message is held in memory until it is
-  complete. Messages over 32 MB end the connection.
+  complete. Messages over `Config.MaxWebSocketMessage` end the connection.
 - An open WebSocket or tunnel may stay silent for as long as it likes.
 
 ## Keep it healthy

@@ -15,12 +15,9 @@ import (
 	"github.com/batikanhyt/middleman/message"
 )
 
-const (
-	handshakeTimeout = 30 * time.Second
-	// sniffTimeout is how long the client may be silent before a tunnel is
-	// passed through. In some protocols the server speaks first.
-	sniffTimeout = time.Second
-)
+// sniffTimeout is how long the client may be silent before a tunnel is passed
+// through. In some protocols the server speaks first.
+const sniffTimeout = time.Second
 
 // Action says what happens to a tunnel.
 type Action int
@@ -153,7 +150,7 @@ func startsWithRequest(r *bufio.Reader) bool {
 }
 
 func (c *client) interceptTLS(t *Tunnel, inside *bufio.Reader) {
-	ctx, cancel := context.WithTimeout(c.proxy.ctx, handshakeTimeout)
+	ctx, cancel := withLimit(c.proxy.ctx, limit(c.proxy.config.HeadTimeout, defaultHead))
 	defer cancel()
 
 	o := &origin{scheme: "https", host: withoutPort(t.Host, "443"), user: t.User}

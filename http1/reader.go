@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"errors"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/batikanhyt/middleman/message"
@@ -41,7 +42,7 @@ func (e *MalformedError) Error() string {
 // Options configures a Reader. The zero value is strict.
 type Options struct {
 	// MaxHeadBytes limits the start line and header together. The default is
-	// 256 KB.
+	// 256 KB, and a negative value means no limit.
 	MaxHeadBytes int
 	// AllowMalformed accepts messages that break the rules, and lists what is
 	// wrong in Message.Problems. Do not reuse a connection after such a message:
@@ -61,7 +62,10 @@ type Reader struct {
 
 // NewReader returns a Reader for r.
 func NewReader(r io.Reader, opts Options) *Reader {
-	if opts.MaxHeadBytes <= 0 {
+	switch {
+	case opts.MaxHeadBytes < 0:
+		opts.MaxHeadBytes = math.MaxInt
+	case opts.MaxHeadBytes == 0:
 		opts.MaxHeadBytes = defaultMaxHead
 	}
 	return &Reader{r: bufio.NewReader(r), opts: opts}

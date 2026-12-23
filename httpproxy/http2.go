@@ -31,6 +31,10 @@ func (c *client) serveHTTP2(conn *tls.Conn) {
 	var handlers sync.WaitGroup
 	closed := make(chan struct{})
 	listener := &oneConn{conn: conn, done: make(chan struct{})}
+	maxHead := limit(c.proxy.config.MaxHeadBytes, defaultMaxHead)
+	if maxHead == 0 {
+		maxHead = hugeHead // net/http has a limit of its own for zero
+	}
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			handlers.Add(1)
@@ -38,8 +42,8 @@ func (c *client) serveHTTP2(conn *tls.Conn) {
 			c.handleHTTP2(w, r)
 		}),
 		Protocols:      onlyHTTP2,
-		IdleTimeout:    orDefault(c.proxy.config.IdleTimeout, 90*time.Second),
-		MaxHeaderBytes: c.proxy.config.maxHead(),
+		IdleTimeout:    limit(c.proxy.config.IdleTimeout, defaultIdle),
+		MaxHeaderBytes: maxHead,
 		HTTP2:          &http.HTTP2Config{WriteByteTimeout: limit(c.proxy.config.StallTimeout, defaultStall)},
 		BaseContext:    func(net.Listener) context.Context { return c.proxy.ctx },
 		ErrorLog:       log.New(io.Discard, "", 0),

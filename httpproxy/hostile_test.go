@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -244,5 +245,69 @@ func TestPanicEndsOneClient(t *testing.T) {
 	p.Close()
 	if !strings.Contains(log.String(), "bug") {
 		t.Errorf("log %q", log.String())
+	}
+}
+
+// A negative limit must mean none. It could also end everything at once, or fall
+// back to the default.
+func TestNoLimits(t *testing.T) {
+	long := strings.Repeat("x", defaultMaxHead)
+	for _, http2 := range []bool{false, true} {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Long", r.Header.Get("Long"))
+			io.Copy(w, r.Body)
+		}))
+		server.EnableHTTP2 = http2
+		server.StartTLS()
+		defer server.Close()
+		authority := newCA(t)
+		p := New(Config{
+			CA: authority, MaxHeadBytes: -1, HeadTimeout: -1, IdleTimeout: -1, StallTimeout: -1,
+			Transport: &Transport{
+				TLS: trusting(server), MaxHeadBytes: -1, DialTimeout: -1, IdleTimeout: -1, ResponseTimeout: -1, StallTimeout: -1,
+			},
+		})
+		_, client := start(t, p)
+		trust(client, authority.Certificate(), http2)
+		for range 2 { // the second request finds idle connections
+			req, _ := http.NewRequest("POST", server.URL, strings.NewReader("body"))
+			req.Header.Set("Long", long)
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("http2 %v: %v", http2, err)
+			}
+			body, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || string(body) != "body" || res.Header.Get("Long") != long {
+				t.Errorf("http2 %v: status %d, body %q, %v", http2, res.StatusCode, body, err)
+			}
+		}
+	}
+}
+
+// Without a limit for the head, the shorter one for idle clients must not cut
+// off a request that is on its way.
+func TestSlowHead(t *testing.T) {
+	t.Parallel()
+	for timeout, want := range map[time.Duration]bool{-1: true, 100 * time.Millisecond: false} {
+		p := New(Config{IdleTimeout: 100 * time.Millisecond, HeadTimeout: timeout})
+		p.OnRequest(func(ex *Exchange) error {
+			ex.Response = message.NewResponse(200, "")
+			return nil
+		})
+		address, _ := start(t, p)
+		conn, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, "GET http://h/ HTTP/1.1\r\n")
+		time.Sleep(300 * time.Millisecond)
+		io.WriteString(conn, "Host: h\r\n\r\n")
+		line, _ := bufio.NewReader(conn).ReadString('\n')
+		if got := strings.Contains(line, " 200 "); got != want {
+			t.Errorf("limit %v: got %q", timeout, line)
+		}
 	}
 }

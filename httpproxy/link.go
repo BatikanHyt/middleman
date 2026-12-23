@@ -16,8 +16,7 @@ type link struct {
 	net.Conn
 	read, written atomic.Int64
 
-	// headTimeout, if set, becomes the read deadline once a byte arrives.
-	headTimeout time.Duration
+	onArrival func() // if set, runs once when bytes arrive
 	// stallTimeout, if set, limits each write, unless a deadline was set from
 	// outside, as TLS does before it closes.
 	stallTimeout time.Duration
@@ -52,9 +51,9 @@ func (l *link) Read(p []byte) (int, error) {
 	l.readMu.Unlock()
 	n, err := l.Conn.Read(p)
 	l.read.Add(int64(n))
-	if n > 0 && l.headTimeout > 0 {
-		l.SetReadDeadline(time.Now().Add(l.headTimeout))
-		l.headTimeout = 0
+	if n > 0 && l.onArrival != nil {
+		l.onArrival()
+		l.onArrival = nil
 	}
 	return n, err
 }
@@ -124,6 +123,14 @@ func (l *link) watch(ready <-chan struct{}, gone func()) (stop func()) {
 		<-exited
 		l.SetReadDeadline(time.Time{})
 	}
+}
+
+// deadline returns the end of a timeout that starts now. Zero means none.
+func deadline(timeout time.Duration) time.Time {
+	if timeout == 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(timeout)
 }
 
 // closeGently lets the client read the last response although it is still

@@ -140,19 +140,24 @@ you trust.
 
 ## Timeouts and size limits
 
-Every wait in an exchange has a limit, so that a silent server or client cannot
-hold it forever. A negative stall or response timeout turns that limit off. Open
-tunnels and WebSockets may stay silent.
+These limits keep a client or server from holding the proxy up or filling its
+memory. You can change each of them, and a negative value turns it off.
 
 | Setting | Default | Limits |
 | --- | --- | --- |
 | `Config.MaxHeadBytes` | 256 KB | the first line and all header fields of a request |
-| `Config.HeadTimeout` | 30 s | receiving them |
+| `Config.MaxWebSocketMessage` | 32 MB | a message, if you use `OnWebSocketMessage` |
+| `Config.HeadTimeout` | 30 s | receiving the head of a request, and a TLS handshake |
 | `Config.IdleTimeout` | 90 s | the wait for the next request of a client |
 | `Config.StallTimeout` | 5 min | how long a client may take no data, or send none in the middle of an upload |
+| `Transport.MaxHeadBytes` | 256 KB | the first line and all header fields of a response |
 | `Transport.DialTimeout` | 10 s | connecting to a server |
+| `Transport.IdleTimeout` | 90 s | how long an unused connection to a server stays open |
 | `Transport.ResponseTimeout` | 5 min | the wait for a response to start |
 | `Transport.StallTimeout` | 5 min | how long a server may take no data |
+
+Some things have no limit: the size of a streamed body, how long a server pauses
+in the middle of a response, and how long a tunnel or WebSocket stays silent.
 
 To limit the number of clients, give `Serve` a listener such as
 `netutil.LimitListener` from `golang.org/x/net`. To go through another proxy or

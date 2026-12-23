@@ -22,8 +22,14 @@ const (
 	maxIdle        = 256
 	// writeGrace is how long a finished response waits for the end of its
 	// request. Usually both end together and the connections stay usable.
-	writeGrace   = 50 * time.Millisecond
-	defaultStall = 5 * time.Minute
+	writeGrace = 50 * time.Millisecond
+
+	defaultMaxHead = 256 << 10
+	hugeHead       = 1 << 30 // for HTTP/2, which needs a number
+	defaultDial    = 10 * time.Second
+	defaultHead    = 30 * time.Second
+	defaultIdle    = 90 * time.Second
+	defaultStall   = 5 * time.Minute
 )
 
 // RoundTripper sends a request to the server that Request.URL names, and
@@ -44,14 +50,20 @@ type RoundTripper interface {
 // The zero value is ready to use. Its fields must not change after the first
 // request.
 type Transport struct {
-	TLS         *tls.Config   // for https; nil means the usual certificate checks
-	DialTimeout time.Duration // for TCP, and again for TLS; default 10 s
-	IdleTimeout time.Duration // default 90 s
+	TLS *tls.Config // for https; nil means the usual certificate checks
+
+	// In the limits below, zero means the default, and a negative value means no
+	// limit.
+
+	MaxHeadBytes int           // of a response head; default 256 KB
+	DialTimeout  time.Duration // for TCP, and again for TLS; default 10 s
+	IdleTimeout  time.Duration // of a connection without requests; default 90 s
 
 	// ResponseTimeout is how long a server may take to start its answer once it
 	// has the whole request. StallTimeout is how long it may take none of the
-	// data that is ready for it. Both are 5 minutes by default, and a negative
-	// value means no limit.
+	// data that is ready for it. Both are 5 minutes by default. Once an answer
+	// has started, its server may be silent without a limit, as event streams
+	// are, until the client leaves.
 	ResponseTimeout time.Duration
 	StallTimeout    time.Duration // for HTTP/2, this counts for the whole connection
 
@@ -83,7 +95,7 @@ type upstream struct {
 	route     route
 	reader    *http1.Reader
 	stopWatch func()      // set while idle
-	expiry    *time.Timer // set while idle
+	expiry    *time.Timer // set while idle, unless that has no limit
 
 	refusedHTTP2 bool // the server was asked for HTTP/2 but chose HTTP/1.1
 	// loggedIn means that the server may take every request on this connection
@@ -216,7 +228,7 @@ func repeatable(r *message.Request) bool {
 }
 
 func (t *Transport) dialTCP(ctx context.Context, address string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, orDefault(t.DialTimeout, 10*time.Second))
+	ctx, cancel := withLimit(ctx, limit(t.DialTimeout, defaultDial))
 	defer cancel()
 	dial := t.Dial
 	if dial == nil {
@@ -253,7 +265,7 @@ func (t *Transport) dial(ctx context.Context, to route, protocols []string) (net
 	}
 	config.NextProtos = protocols
 	secure := tls.Client(conn, config)
-	ctx, cancel := context.WithTimeout(ctx, orDefault(t.DialTimeout, 10*time.Second))
+	ctx, cancel := withLimit(ctx, limit(t.DialTimeout, defaultDial))
 	defer cancel()
 	if err := secure.HandshakeContext(ctx); err != nil {
 		conn.Close()
@@ -264,7 +276,7 @@ func (t *Transport) dial(ctx context.Context, to route, protocols []string) (net
 
 func (t *Transport) newUpstream(to route, conn net.Conn) *upstream {
 	l := &link{Conn: conn}
-	reader := http1.NewReader(l, http1.Options{AllowMalformed: t.AllowMalformed})
+	reader := http1.NewReader(l, http1.Options{MaxHeadBytes: t.MaxHeadBytes, AllowMalformed: t.AllowMalformed})
 	return &upstream{link: l, route: to, reader: reader}
 }
 
@@ -416,17 +428,22 @@ func hasToken(m *message.Message, token string) bool {
 	return false
 }
 
-// limit is orDefault for limits that a negative value turns off.
-func limit(d, fallback time.Duration) time.Duration {
-	if d < 0 {
+// limit returns the value of a setting. Zero means no limit.
+func limit[T int | time.Duration](value, fallback T) T {
+	switch {
+	case value < 0:
 		return 0
+	case value == 0:
+		return fallback
+	default:
+		return value
 	}
-	return orDefault(d, fallback)
 }
 
-func orDefault(d, fallback time.Duration) time.Duration {
-	if d > 0 {
-		return d
+// withLimit is context.WithTimeout, except that zero means no limit.
+func withLimit(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout == 0 {
+		return context.WithCancel(ctx)
 	}
-	return fallback
+	return context.WithTimeout(ctx, timeout)
 }

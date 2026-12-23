@@ -50,7 +50,7 @@ func newClient(p *Proxy, conn net.Conn) *client {
 
 // clientOn makes a client that reads from r, which reads from stream.
 func (p *Proxy) clientOn(c *Conn, stream *link, r io.Reader, o *origin) *client {
-	options := http1.Options{MaxHeadBytes: p.config.maxHead(), AllowMalformed: p.config.AllowMalformed}
+	options := http1.Options{MaxHeadBytes: p.config.MaxHeadBytes, AllowMalformed: p.config.AllowMalformed}
 	return &client{Conn: c, proxy: p, stream: stream, reader: http1.NewReader(r, options), origin: o}
 }
 
@@ -68,7 +68,7 @@ func (c *client) serve() {
 		}
 	}
 	if conn, ok := c.link.Conn.(*tls.Conn); ok { // the listener uses TLS
-		ctx, cancel := context.WithTimeout(c.proxy.ctx, handshakeTimeout)
+		ctx, cancel := withLimit(c.proxy.ctx, limit(c.proxy.config.HeadTimeout, defaultHead))
 		err := conn.HandshakeContext(ctx)
 		cancel()
 		if err != nil {
@@ -99,10 +99,11 @@ func (c *client) serveHTTP1() {
 
 func (c *client) readRequest() (*message.Request, error) {
 	config := &c.proxy.config
-	c.stream.headTimeout = orDefault(config.HeadTimeout, 30*time.Second)
-	c.stream.SetReadDeadline(time.Now().Add(orDefault(config.IdleTimeout, 90*time.Second)))
+	head := limit(config.HeadTimeout, defaultHead)
+	c.stream.onArrival = func() { c.stream.SetReadDeadline(deadline(head)) }
+	c.stream.SetReadDeadline(deadline(limit(config.IdleTimeout, defaultIdle)))
 	req, err := c.reader.ReadRequest()
-	c.stream.headTimeout = 0
+	c.stream.onArrival = nil
 	c.stream.SetReadDeadline(time.Time{})
 	return req, err
 }

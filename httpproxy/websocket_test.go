@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,6 +81,35 @@ func TestWebSocket(t *testing.T) {
 		case <-done:
 		case <-time.After(3 * time.Second):
 			t.Error("OnComplete did not run")
+		}
+	}
+}
+
+// A message is kept in memory for the hook, so its size needs a limit.
+func TestWebSocketLimit(t *testing.T) {
+	for limit, want := range map[int]string{4: "", 5: "hello", -1: "hello"} {
+		client, proxy := net.Pipe()
+		c := newClient(New(Config{MaxWebSocketMessage: limit}), proxy)
+		got := make(chan string, 1)
+		c.proxy.OnWebSocketMessage(func(_ *Exchange, m *WebSocketMessage) { got <- string(m.Data) })
+		server, far := net.Pipe()
+		go io.Copy(io.Discard, far)
+		done := make(chan error, 1)
+		go func() { done <- c.relayWebSocket(&Exchange{}, server) }()
+		// Two frames, because their sizes count together.
+		websocket.WriteFrame(client, websocket.Frame{Opcode: websocket.OpText, Data: []byte("he")}, true)
+		websocket.WriteFrame(client, websocket.Frame{Final: true, Opcode: websocket.OpContinuation, Data: []byte("llo")}, true)
+		select {
+		case text := <-got:
+			if text != want {
+				t.Errorf("limit %d: got %q", limit, text)
+			}
+			client.Close()
+			<-done
+		case <-done:
+			if want != "" {
+				t.Errorf("limit %d: the connection ended", limit)
+			}
 		}
 	}
 }

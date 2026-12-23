@@ -8,21 +8,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/batikanhyt/middleman/message"
 )
 
 // addHTTP2 makes conn available for requests.
 func (t *Transport) addHTTP2(to route, conn net.Conn) (*http.ClientConn, error) {
+	maxHead := limit(t.MaxHeadBytes, defaultMaxHead)
+	if maxHead == 0 {
+		maxHead = hugeHead
+	}
 	single := &http.Transport{
 		DialTLSContext:     func(context.Context, string, string) (net.Conn, error) { return conn, nil },
 		Protocols:          onlyHTTP2,
 		DisableCompression: true, // bodies stay as the server sent them
-		IdleConnTimeout:    orDefault(t.IdleTimeout, 90*time.Second),
+		IdleConnTimeout:    limit(t.IdleTimeout, defaultIdle),
 
-		ResponseHeaderTimeout: limit(t.ResponseTimeout, defaultStall),
-		HTTP2:                 &http.HTTP2Config{WriteByteTimeout: limit(t.StallTimeout, defaultStall)},
+		MaxResponseHeaderBytes: int64(maxHead),
+		ResponseHeaderTimeout:  limit(t.ResponseTimeout, defaultStall),
+		HTTP2:                  &http.HTTP2Config{WriteByteTimeout: limit(t.StallTimeout, defaultStall)},
 	}
 	cc, err := single.NewClientConn(context.Background(), "https", to.address)
 	if err != nil {

@@ -72,7 +72,9 @@ func (t *Transport) put(u *upstream) {
 	t.idle[u.route] = append(t.idle[u.route], u)
 	t.count++
 	u.stopWatch = u.watch(closedChan, func() { t.drop(u) })
-	u.expiry = time.AfterFunc(orDefault(t.IdleTimeout, 90*time.Second), func() { t.drop(u) })
+	if timeout := limit(t.IdleTimeout, defaultIdle); timeout > 0 {
+		u.expiry = time.AfterFunc(timeout, func() { t.drop(u) })
+	}
 }
 
 // drop closes u if it is still idle.
@@ -100,7 +102,9 @@ func (t *Transport) remove(u *upstream) bool {
 }
 
 func (u *upstream) leaveIdle() {
-	u.expiry.Stop()
+	if u.expiry != nil {
+		u.expiry.Stop()
+	}
 	u.stopWatch()
 }
 
