@@ -135,9 +135,6 @@ func (a *http2Answer) started() bool { return a.hasHeader }
 
 func (a *http2Answer) send() error {
 	res := a.x.Response
-	if res.Body != nil {
-		defer res.Body.Close()
-	}
 	if _, err := res.Header.AppendTo(nil); err != nil {
 		return err
 	}

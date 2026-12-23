@@ -18,7 +18,6 @@ const (
 	maxChunkLine  = 4 << 10
 	maxExtensions = 64 << 10 // in one body
 	maxTrailer    = 64 << 10
-	maxSkip       = 256 << 10 // how much Close reads to keep the connection usable
 	copySize      = 32 << 10
 )
 
@@ -117,10 +116,11 @@ func (b *body) finish() {
 		return
 	}
 	b.ended = true
-	complete := b.state == finished && b.err == nil
+	complete, end := b.state == finished && b.err == nil, b.onEnd
+	b.onStart, b.onEnd, b.message = nil, nil, nil // an idle connection keeps b
 	b.complete.Store(complete)
-	if b.onEnd != nil {
-		b.onEnd(complete)
+	if end != nil {
+		end(complete)
 	}
 }
 
@@ -222,15 +222,14 @@ func (b *body) nextPiece() ([]byte, error) {
 	return window[:valid], err
 }
 
-// Close ends the use of the body. It skips a short rest, so that the
-// connection can be used again. That may wait for the sender.
+// Close ends the use of the body. It skips what has already arrived: if that is
+// the rest of the body, the connection can be used again. It never waits.
 func (b *body) Close() error {
 	if b.closed {
 		return nil
 	}
-	skip := b.framing == chunked || b.framing == fixedLength && b.remaining <= maxSkip
-	if skip && b.err == nil && b.state != finished {
-		io.CopyN(io.Discard, b, maxSkip) // an error shows in done
+	for b.framing != untilClose && b.err == nil && b.state != finished && b.r.Buffered() > 0 {
+		_, b.err = b.nextPiece()
 	}
 	b.closed = true
 	b.finish()

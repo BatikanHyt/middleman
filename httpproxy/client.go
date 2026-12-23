@@ -16,6 +16,9 @@ import (
 	"github.com/batikanhyt/middleman/message"
 )
 
+// maxDiscard is how much of an unwanted request body is read.
+const maxDiscard = 256 << 10
+
 // client serves one client connection, or the inside of a tunnel on it.
 type client struct {
 	*Conn
@@ -173,10 +176,10 @@ func (c *client) handle(req *message.Request) bool {
 	x.ctx, cancel = context.WithCancel(context.WithValue(c.proxy.ctx, clientKey{}, c))
 	stopWatch := c.stream.watch(bodyRead, cancel)
 	sent := x.run(out)
-	if out.upgraded != nil {
+	if server := x.upgraded(); sent && server != nil {
 		stopWatch()
 		c.stream.limitReads(0) // a WebSocket may be silent
-		x.Err = c.relayWebSocket(x.Exchange, out.upgraded)
+		x.Err = c.relayWebSocket(x.Exchange, server)
 		cancel()
 	} else {
 		cancel() // first: closes a server connection that is still busy
@@ -211,12 +214,11 @@ func (c *client) skipContinue() (wanted bool) {
 type http1Answer struct {
 	*exchange
 	client    *client
-	body      io.Closer       // of the request, or nil
+	body      io.ReadCloser   // of the request, or nil
 	bodyRead  <-chan struct{} // closed when that body was fully read
 	http10    bool
 	keepAlive bool
-	before    int64              // bytes written on the connection before the response
-	upgraded  io.ReadWriteCloser // the server connection after a 101 response
+	before    int64 // bytes written on the connection before the response
 }
 
 func (a *http1Answer) started() bool { return a.client.stream.written.Load() > a.before }
@@ -233,10 +235,7 @@ func (a *http1Answer) send() error {
 	res := a.Response
 	local := res.Raw() == ""
 	if res.StatusCode == 101 {
-		a.upgraded, _ = res.Body.(io.ReadWriteCloser)
 		a.keepAlive = false
-	} else if res.Body != nil {
-		defer res.Body.Close()
 	}
 
 	if a.http10 && res.Header.Has("Transfer-Encoding") {
@@ -264,14 +263,16 @@ func (a *http1Answer) send() error {
 	return http1.WriteResponse(a.client.stream, res, a.method)
 }
 
-// discardBody skips a request body that was not sent on.
+// discardBody skips a short request body that was not sent on, so that the
+// connection stays usable.
 func (a *http1Answer) discardBody() {
 	waiting := a.client.skipContinue() // then the client may never send it
 	if a.body == nil || a.forwarded || waiting || isClosed(a.bodyRead) {
 		return
 	}
 	a.client.stream.SetReadDeadline(time.Now().Add(time.Second))
-	a.body.Close()
+	io.CopyN(io.Discard, a.body, maxDiscard) // the end shows in bodyRead
+	a.client.stream.SetReadDeadline(time.Time{})
 }
 
 func isClosed(c <-chan struct{}) bool {

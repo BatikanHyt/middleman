@@ -75,8 +75,9 @@ func NewReader(r io.Reader, opts Options) *Reader {
 }
 
 // ReadRequest reads the next request head. The body is read from the connection
-// while the caller reads Body. It returns io.EOF if the connection ends before
-// a request starts.
+// while the caller reads Body. Closing Body does not wait for the rest, so the
+// next ReadRequest only works if all of it had arrived. It returns io.EOF if the
+// connection ends before a request starts.
 func (r *Reader) ReadRequest() (*message.Request, error) {
 	// Some old clients send an extra line break after a body.
 	head, skipped, err := r.readHead(true, r.allows(message.BareLF))

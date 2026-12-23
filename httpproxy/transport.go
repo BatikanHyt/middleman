@@ -34,8 +34,10 @@ const (
 
 // RoundTripper sends a request to the server that Request.URL names, and
 // returns the response once its head has arrived. The response body is still
-// streaming then, and cancelling ctx ends it. The request body may still be in
-// use too, so callers must not touch it again.
+// streaming then, and cancelling ctx ends it.
+//
+// A RoundTripper must close the request body, also after an error. It may still
+// use the request after it has returned, so callers must not touch that again.
 //
 // A 101 response has a Body that is also an io.Writer. It is the connection to
 // the server, which now speaks the other protocol.
@@ -107,22 +109,52 @@ type upstream struct {
 
 // RoundTrip implements RoundTripper.
 func (t *Transport) RoundTrip(ctx context.Context, r *message.Request) (*message.Response, error) {
+	to, err := t.check(ctx, r)
+	if err != nil {
+		closeBody(r)
+		return nil, err
+	}
+	if res, sent, err := t.sendIdle(ctx, to, r); sent {
+		return res, err
+	}
+	return t.sendNew(ctx, to, r)
+}
+
+// check refuses a request that cannot be sent, before it costs a connection.
+func (t *Transport) check(ctx context.Context, r *message.Request) (route, error) {
 	to, err := routeTo(ctx, r.URL)
 	if err != nil {
-		return nil, err
+		return route{}, err
 	}
 	if err := http1.Check(&r.Message, slices.Concat(r.Problems, t.AllowProblems)); err != nil {
-		return nil, err
+		return route{}, err
 	}
+	if usesHTTP2(to, r) {
+		_, err = r.Header.AppendTo(nil) // net/http would accept some that are not valid
+	}
+	return to, err
+}
 
-	// The server may close an idle connection just as we use it. Then a request
-	// that is safe to repeat gets one new connection.
-	wantsHTTP2 := r.Proto == "HTTP/2.0" && to.scheme == "https"
-	if wantsHTTP2 {
+func usesHTTP2(to route, r *message.Request) bool {
+	return r.Proto == "HTTP/2.0" && to.scheme == "https"
+}
+
+// closeBody closes the body of a request that is not sent.
+func closeBody(r *message.Request) {
+	if r.Body != nil {
+		catch(r.Body.Close)
+	}
+}
+
+// sendIdle uses a connection that is open already. If sent is false, the request
+// needs a new one: the server may close an idle connection just as we use it, and
+// then a request that is safe to repeat gets a second try.
+func (t *Transport) sendIdle(ctx context.Context, to route, r *message.Request) (res *message.Response, sent bool, err error) {
+	if usesHTTP2(to, r) {
 		if cc := t.reserveHTTP2(to); cc != nil {
 			res, err := sendHTTP2(ctx, cc, r)
 			if err == nil || cc.Err() == nil || ctx.Err() != nil || !repeatable(r) {
-				return res, err
+				return res, true, err
 			}
 		}
 	}
@@ -132,27 +164,35 @@ func (t *Transport) RoundTrip(ctx context.Context, r *message.Request) (*message
 		before := u.read.Load()
 		res, err := t.send(ctx, u, r)
 		if err == nil || u.read.Load() != before || ctx.Err() != nil || !repeatable(r) {
-			return res, err
+			return res, true, err
 		}
 	}
+	return nil, false, nil
+}
 
+// sendNew opens a connection for r.
+func (t *Transport) sendNew(ctx context.Context, to route, r *message.Request) (*message.Response, error) {
 	protocols := []string{"http/1.1"}
-	if wantsHTTP2 {
+	if usesHTTP2(to, r) {
 		protocols = []string{"h2", "http/1.1"}
 	}
 	conn, protocol, err := t.dial(ctx, to, protocols)
 	if err != nil {
+		closeBody(r)
 		return nil, err
 	}
 	if protocol == "h2" {
-		cc, err := t.addHTTP2(to, conn)
+		cc, err := t.newHTTP2(to, conn)
 		if err != nil {
+			closeBody(r)
 			return nil, err
 		}
+		cc.Reserve() // before others can take all the room
+		t.addHTTP2(to, cc)
 		return sendHTTP2(ctx, cc, r)
 	}
 	u := t.newUpstream(to, conn)
-	u.refusedHTTP2 = wantsHTTP2
+	u.refusedHTTP2 = usesHTTP2(to, r)
 	return t.send(ctx, u, r)
 }
 
@@ -180,7 +220,10 @@ func (t *Transport) connect(ctx context.Context, to route, protocols []string) (
 		return "", err
 	}
 	if protocol == "h2" {
-		_, err := t.addHTTP2(to, conn)
+		cc, err := t.newHTTP2(to, conn)
+		if err == nil {
+			t.addHTTP2(to, cc)
+		}
 		return protocol, err
 	}
 	u := t.newUpstream(to, conn)
@@ -297,7 +340,7 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 
 	// The server has limited time to answer once it has the whole request.
 	var mu sync.Mutex
-	answered, brokenOff := false, false
+	answered := false
 	limitAnswer := func() {
 		mu.Lock()
 		defer mu.Unlock()
@@ -311,17 +354,13 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 	var writeErr error
 	written := make(chan struct{})
 	write := func() {
-		defer close(written)
 		writeErr = catch(func() error { return http1.WriteRequest(u, r, true) })
 		limitAnswer()
-		var network *net.OpError
-		if writeErr != nil && !(errors.As(writeErr, &network) && network.Op == "write") {
-			// An answer to half a request is worthless, and closing can cause one.
-			mu.Lock()
-			brokenOff = true
-			mu.Unlock()
+		close(written) // before the connection, so that the reader learns why that ended
+		if brokeOff(writeErr) {
 			u.Close()
 		}
+		closeBody(r)
 	}
 	if r.Body == nil {
 		write()
@@ -333,10 +372,10 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 	mu.Lock()
 	answered = true
 	u.SetReadDeadline(time.Time{})
-	if brokenOff {
-		err = writeErr
-	}
 	mu.Unlock()
+	if isClosed(written) && brokeOff(writeErr) {
+		err = writeErr // an answer to half a request is worthless, and closing can cause one
+	}
 	if err != nil {
 		stopCancel()
 		u.Close()
@@ -356,7 +395,7 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 		len(r.Problems)+len(res.Problems) == 0 && !http1.EndsWithConnection(res, r.Method)
 	requestBody, responseBody := r.Body, res.Body // hooks may replace them
 	u.reader.OnBody(nil, func(complete bool) {
-		complete = endsSoon(written) && writeErr == nil && complete
+		complete = complete && endsSoon(written) && writeErr == nil
 		badChunk := http1.HasBadChunk(responseBody)
 		if badChunk {
 			res.AddProblem(message.BadChunk)
@@ -369,6 +408,13 @@ func (t *Transport) send(ctx context.Context, u *upstream, r *message.Request) (
 		}
 	})
 	return res, nil
+}
+
+// brokeOff reports whether sending a request failed for another reason than the
+// connection to the server, such as its body.
+func brokeOff(err error) bool {
+	var network *net.OpError
+	return err != nil && !(errors.As(err, &network) && network.Op == "write")
 }
 
 // endsSoon waits for written, but not for long: the client may be slow to send

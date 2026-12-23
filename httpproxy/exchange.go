@@ -28,8 +28,10 @@ type Exchange struct {
 }
 
 // Context is cancelled when the client disconnects, the exchange ends or the
-// proxy closes. A hook that waits for something should also wait for this. In
-// OnComplete it is a new one, which is still usable after the client has left.
+// proxy closes. A hook that waits for something should also wait for this. When
+// an HTTP/1 client disconnects, that is only noticed once its request body was
+// read. In OnComplete it is a new one, which is still usable after the client has
+// left.
 func (ex *Exchange) Context() context.Context { return ex.ctx }
 
 // Set stores a value for later hooks of this exchange.
@@ -103,7 +105,30 @@ func (x *exchange) run(out answer) (sent bool) {
 	if x.Err == nil {
 		x.Err = err
 	}
+	if err != nil || x.upgraded() == nil {
+		x.close(x.Response.Body)
+	}
+	if !x.forwarded {
+		x.close(x.Request.Body)
+	}
 	return err == nil
+}
+
+// upgraded returns the connection to the server if the response has switched to
+// another protocol, and otherwise nil.
+func (x *exchange) upgraded() io.ReadWriteCloser {
+	if x.Response.StatusCode != 101 {
+		return nil
+	}
+	server, _ := x.Response.Body.(io.ReadWriteCloser)
+	return server
+}
+
+// close closes a body, which may come from a hook.
+func (x *exchange) close(body io.Closer) {
+	if body != nil {
+		x.proxy.catch(body.Close)
+	}
 }
 
 func (x *exchange) requestHooks() error {
@@ -146,12 +171,10 @@ func (x *exchange) complete() {
 // fail replaces the response with an error response.
 func (x *exchange) fail(err error) {
 	x.Err = err
-	// A response from the server ends with the context. Closing its body here
-	// could wait for a slow server.
-	if x.Response != nil && x.Response.Proto == "" && x.Response.Body != nil {
-		x.Response.Body.Close()
+	if x.Response != nil {
+		x.close(x.Response.Body)
+		x.Response = nil
 	}
-	x.Response = nil
 	if x.ctx.Err() == nil { // otherwise the client has left, and nothing failed
 		x.proxy.log.Warn("exchange failed", "id", x.ID, "err", err)
 		for _, hook := range x.proxy.onError {

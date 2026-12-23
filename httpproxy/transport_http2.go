@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/batikanhyt/middleman/message"
 )
 
-// addHTTP2 makes conn available for requests.
-func (t *Transport) addHTTP2(to route, conn net.Conn) (*http.ClientConn, error) {
+func (t *Transport) newHTTP2(to route, conn net.Conn) (*http.ClientConn, error) {
 	maxHead := limit(t.MaxHeadBytes, defaultMaxHead)
 	if maxHead == 0 {
 		maxHead = hugeHead
@@ -33,13 +33,17 @@ func (t *Transport) addHTTP2(to route, conn net.Conn) (*http.ClientConn, error) 
 		conn.Close()
 		return nil, err
 	}
+	return cc, nil
+}
+
+// addHTTP2 makes cc available for all requests until it ends.
+func (t *Transport) addHTTP2(to route, cc *http.ClientConn) {
 	t.keepHTTP2(to, cc)
 	cc.SetStateHook(func(cc *http.ClientConn) {
 		if cc.Err() != nil {
 			t.dropHTTP2(to, cc)
 		}
 	})
-	return cc, nil
 }
 
 func (t *Transport) keepHTTP2(to route, cc *http.ClientConn) {
@@ -75,11 +79,8 @@ func (t *Transport) reserveHTTP2(to route) *http.ClientConn {
 	return nil
 }
 
+// sendHTTP2 sends r on a connection that has reserved room for it.
 func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*message.Response, error) {
-	if _, err := r.Header.AppendTo(nil); err != nil {
-		cc.Release()
-		return nil, err
-	}
 	req := &http.Request{
 		Method: r.Method,
 		URL:    r.URL,
@@ -88,8 +89,9 @@ func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*m
 	}
 	copyHeader(req.Header, &r.Header)
 	req.Header.Del("Trailer") // net/http sends it for req.Trailer
+	var body *sentBody
 	if r.Body != nil {
-		body := &sentBody{ReadCloser: r.Body, from: &r.Trailer}
+		body = &sentBody{ReadCloser: r.Body, from: &r.Trailer}
 		req.Body = body
 		req.ContentLength = -1
 		if n, err := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64); err == nil {
@@ -107,6 +109,9 @@ func sendHTTP2(ctx context.Context, cc *http.ClientConn, r *message.Request) (*m
 	}
 	res, err := cc.RoundTrip(req.WithContext(ctx))
 	if err != nil {
+		if body != nil {
+			body.Close() // net/http does not do it if it finds the request invalid
+		}
 		return nil, err
 	}
 	return fromHTTPResponse(res), nil
@@ -118,9 +123,13 @@ type sentBody struct {
 	io.ReadCloser
 	from *message.Header
 	to   http.Header // has the announced names; net/http sends no others
+	once sync.Once
 }
 
-func (b *sentBody) Close() error { return catch(b.ReadCloser.Close) }
+func (b *sentBody) Close() (err error) {
+	b.once.Do(func() { err = catch(b.ReadCloser.Close) })
+	return err
+}
 
 func (b *sentBody) Read(p []byte) (n int, err error) {
 	err = catch(func() (err error) {

@@ -219,3 +219,40 @@ func TestInterimResponse(t *testing.T) {
 		}
 	}
 }
+
+// A hook may send a file or something else that must be closed, whatever happens
+// to the request.
+func TestRequestBodyClosed(t *testing.T) {
+	for _, http2 := range []bool{false, true} {
+		server := secure(t, http2)
+		authority := newCA(t)
+		p := New(Config{CA: authority, UpstreamTLS: trusting(server), Logger: quiet().Logger})
+		closed := make(chan struct{}, 10)
+		p.OnRequest(func(ex *Exchange) error {
+			ex.Request.SetBodyStream(&closable{Reader: strings.NewReader("body"), onClose: func() { closed <- struct{}{} }})
+			switch ex.Request.URL.Path {
+			case "/bad-header":
+				ex.Request.Header.Set("A", "1\r\n")
+			case "/bad-method":
+				ex.Request.Method = "A B"
+			case "/unreachable":
+				ex.Request.URL.Host = "127.0.0.1:1"
+			case "/blocked":
+				return errors.New("blocked")
+			}
+			return nil
+		})
+		_, client := start(t, p)
+		trust(client, authority.Certificate(), http2)
+		for path, want := range map[string]int{"/": 200, "/bad-header": 502, "/bad-method": 502, "/unreachable": 502, "/blocked": 502} {
+			if res, _ := do(t, client, "POST", server.URL+path, "x"); res.StatusCode != want {
+				t.Errorf("http2 %v, %s: status %d", http2, path, res.StatusCode)
+			}
+			select {
+			case <-closed:
+			case <-time.After(3 * time.Second):
+				t.Errorf("http2 %v, %s: the body stays open", http2, path)
+			}
+		}
+	}
+}

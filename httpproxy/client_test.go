@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/batikanhyt/middleman/message"
@@ -193,4 +194,30 @@ func TestAnswerWithoutBody(t *testing.T) {
 			t.Errorf("got %q", got)
 		}
 	}
+}
+
+// After a short upload that nobody wanted, the proxy must still notice that the
+// client leaves, or a hook would wait for ever.
+func TestLeaveAfterUnreadUpload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := New(Config{})
+		left := make(chan struct{})
+		p.OnRequest(func(ex *Exchange) error {
+			ex.Response = message.NewResponse(200, "")
+			ex.Response.SetBodyStream(io.NopCloser(readerFunc(func([]byte) (int, error) {
+				<-ex.Context().Done()
+				close(left)
+				return 0, ex.Context().Err()
+			})))
+			return nil
+		})
+		conn, proxy := net.Pipe()
+		go newClient(p, proxy).serve()
+		io.WriteString(conn, "POST http://h/ HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\n")
+		io.WriteString(conn, "hello")
+		http.ReadResponse(bufio.NewReader(conn), nil)
+		time.Sleep(time.Minute)
+		conn.Close()
+		<-left
+	})
 }

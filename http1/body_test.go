@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/batikanhyt/middleman/message"
 )
@@ -126,30 +127,26 @@ func TestBadChunk(t *testing.T) {
 	}
 }
 
-// Close skips a short rest to keep the connection. It must not wait for a body
-// that only ends with the connection, or read a long one.
-func TestCloseSkipsShortRest(t *testing.T) {
-	long := strings.Repeat("x", 1<<20)
+// Close skips what has arrived, to keep the connection. It must not wait for
+// more, because that may never come.
+func TestCloseDoesNotWait(t *testing.T) {
 	for _, tt := range []struct {
 		framing framing
-		length  int64
-		input   string
+		arrived string
 		done    bool
 	}{
-		{fixedLength, 100, long[:100], true},
-		{fixedLength, 1 << 20, long, false},
-		{chunked, 0, chunkedHello, true},
-		{chunked, 0, "100000\r\n" + long, false},
-		{untilClose, 0, long, false},
+		{fixedLength, "hello", true},
+		{fixedLength, "hel", false},
+		{chunked, chunkedHello, true},
+		{chunked, chunkedHello[:10], false},
+		{untilClose, "hello", false},
 	} {
-		input := strings.NewReader(tt.input)
-		b := newBody(bufio.NewReader(input), tt.framing, tt.length, new(message.Message), false)
+		r := bufio.NewReader(io.MultiReader(strings.NewReader(tt.arrived), iotest.ErrReader(errors.New("waits"))))
+		r.Peek(1)
+		b := newBody(r, tt.framing, 5, new(message.Message), false)
 		b.Close()
-		if b.done() != tt.done {
-			t.Errorf("framing %d, %d bytes: done = %v", tt.framing, len(tt.input), b.done())
-		}
-		if tt.framing != chunked && !tt.done && input.Len() != len(tt.input) {
-			t.Errorf("framing %d: read %d bytes", tt.framing, len(tt.input)-input.Len())
+		if b.err != nil || b.done() != tt.done {
+			t.Errorf("framing %d, %q: %v, done = %v", tt.framing, tt.arrived, b.err, b.done())
 		}
 	}
 }
