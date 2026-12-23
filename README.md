@@ -140,15 +140,16 @@ you trust.
 
 ## Timeouts and size limits
 
-Every wait has a limit, so that a silent server or client cannot hold a connection
-forever. A negative stall or response timeout turns that limit off.
+Every wait in an exchange has a limit, so that a silent server or client cannot
+hold it forever. A negative stall or response timeout turns that limit off. Open
+tunnels and WebSockets may stay silent.
 
 | Setting | Default | Limits |
 | --- | --- | --- |
 | `Config.MaxHeadBytes` | 256 KB | the first line and all header fields of a request |
 | `Config.HeadTimeout` | 30 s | receiving them |
 | `Config.IdleTimeout` | 90 s | the wait for the next request of a client |
-| `Config.StallTimeout` | 5 min | how long a client may take no data |
+| `Config.StallTimeout` | 5 min | how long a client may take no data, or send none in the middle of an upload |
 | `Transport.DialTimeout` | 10 s | connecting to a server |
 | `Transport.ResponseTimeout` | 5 min | the wait for a response to start |
 | `Transport.StallTimeout` | 5 min | how long a server may take no data |
@@ -156,6 +157,9 @@ forever. A negative stall or response timeout turns that limit off.
 To limit the number of clients, give `Serve` a listener such as
 `netutil.LimitListener` from `golang.org/x/net`. To go through another proxy or
 block addresses, set `Transport.Dial`.
+
+Read [Running in production](docs/production.md) before other people can reach
+your proxy.
 
 ## Packages
 
@@ -175,6 +179,11 @@ block addresses, set `Transport.Dial`.
 | [reverse](examples/reverse/main.go) | how to stand in front of one server |
 | [repeater](examples/repeater/main.go) | how to send a file as a raw request |
 | [plugin](examples/plugin/main.go) | how to write and use a plugin |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks to run, and
+[CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## Security
 

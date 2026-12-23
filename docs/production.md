@@ -1,0 +1,88 @@
+# Running in production
+
+The defaults are safe for one person on one computer. Read this page before other
+people or the internet can reach your proxy.
+
+## Who may use it
+
+- Listen on `127.0.0.1` if only local programs need the proxy.
+- An open forward proxy is found and abused quickly. Set `Config.Authenticate`,
+  for example to `httpproxy.BasicAuth`, or limit access with a firewall.
+- Clients send the proxy password unencrypted. On a network that you do not
+  trust, give `Serve` a listener from `tls.NewListener`.
+- Guesses of the password are not limited. Use a long random one.
+
+## Where it may connect
+
+A forward proxy reaches everything that its computer can reach, such as a
+database on `localhost` or the login data of a cloud server at `169.254.169.254`.
+To block that, check the address in `Transport.Dial`. This
+[example](https://pkg.go.dev/github.com/batikanhyt/middleman/httpproxy#example-Transport-PublicOnly)
+does it after the name has been looked up, so a public name that points to a
+private address is blocked too.
+
+A hook that allows or blocks hosts must cover three places:
+
+- `OnTunnel`, or traffic that is passed through is never checked
+- `Request.URL`, which decides where the request goes
+- the `Host` header, which can name another site on the same server
+
+## As a reverse proxy
+
+- Serve HTTPS, and let clients use HTTP/2:
+
+  ```go
+  listener, err := net.Listen("tcp", ":443")
+  if err != nil {
+  	log.Fatal(err)
+  }
+  log.Fatal(p.Serve(tls.NewListener(listener, &tls.Config{
+  	Certificates: []tls.Certificate{certificate},
+  	NextProtos:   []string{"h2", "http/1.1"},
+  })))
+  ```
+
+- `X-Forwarded-*` and `Forwarded` headers from clients are removed. If your server
+  trusts another one, such as `X-Real-IP`, remove it in `OnRequest`.
+- The path in `Reverse.Target` is not a wall. `/../admin` is sent on as it is, and
+  your server may resolve it. Check paths in the server.
+
+## Limits
+
+- The [timeouts and size limits](../README.md#timeouts-and-size-limits) are always
+  on. Lower them if you know your traffic.
+- Limit the number of clients with `netutil.LimitListener`. Each client also needs
+  an open file, and most need a second one for the server. Raise `ulimit -n` for
+  many clients.
+- `ReadBody` and `DecodedBody` hold a body in memory. Pass a limit that fits the
+  number of requests at the same time.
+- With an `OnWebSocketMessage` hook, a message is held in memory until it is
+  complete. Messages over 32 MB end the connection.
+- An open WebSocket or tunnel may stay silent for as long as it likes.
+
+## Keep it healthy
+
+- Build with the latest Go release and rebuild when a new one comes out. TLS and
+  HTTP/2 come from Go, so their security fixes do too.
+- Set `Config.Logger`. It gets failures, but never headers or bodies.
+- On exit, let the active requests finish:
+
+  ```go
+  ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+  defer cancel()
+  if err := p.Shutdown(ctx); err != nil {
+  	p.Close()
+  }
+  ```
+
+## If you intercept HTTPS
+
+- Create a certificate authority for each installation. Never ship one key to
+  several users.
+- Whoever has the key can read the traffic of every client that trusts it. Keep
+  the file away from backups and repositories, and stop trusting the certificate
+  when you are done.
+- Keep the certificate checks for servers on. The client cannot see a bad server
+  certificate, because it only sees yours.
+- Logs of requests contain passwords and session cookies. Protect them, or remove
+  those fields first.
