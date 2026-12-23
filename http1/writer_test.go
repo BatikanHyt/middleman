@@ -173,14 +173,16 @@ func TestWriteStreams(t *testing.T) {
 }
 
 // A body that fails in place of ending may be incomplete, even if it has as many
-// bytes as the header says.
+// bytes as the header says. The client must not get all of them, or the message
+// would look complete.
 func TestWriteBodyFailsAtEnd(t *testing.T) {
 	broken := errors.New("broken")
 	for _, content := range []string{"", "hello"} {
 		res := message.NewResponse(200, content)
 		res.Body = io.NopCloser(io.MultiReader(strings.NewReader(content), iotest.ErrReader(broken)))
-		if err := WriteResponse(io.Discard, res, "GET"); !errors.Is(err, broken) {
-			t.Errorf("%q: got %v", content, err)
+		var out strings.Builder
+		if err := WriteResponse(&out, res, "GET"); !errors.Is(err, broken) || strings.HasSuffix(out.String(), "\r\n\r\n"+content) {
+			t.Errorf("%q: got %q, %v", content, out.String(), err)
 		}
 	}
 }

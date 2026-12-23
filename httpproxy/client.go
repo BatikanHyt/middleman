@@ -212,6 +212,7 @@ type http1Answer struct {
 	client    *client
 	http10    bool
 	keepAlive bool
+	discarded bool
 	before    int64 // bytes written on the connection before the response
 }
 
@@ -238,6 +239,10 @@ func (a *http1Answer) send() error {
 		res.Header.Del("Transfer-Encoding") // HTTP/1.0 clients do not know chunks
 	}
 
+	final := res.StatusCode >= 200 && res.StatusCode <= 999 || slices.Contains(res.Problems, message.BadStartLine)
+	if !final && a.upgraded() == nil {
+		return message.ErrInvalidField
+	}
 	if err := http1.Check(&res.Message, slices.Concat(res.Problems, a.proxy.config.AllowProblems)); err != nil {
 		return err
 	}
@@ -263,9 +268,10 @@ func (a *http1Answer) send() error {
 // connection stays usable.
 func (a *http1Answer) discardBody() {
 	waiting := a.client.skipContinue() // then the client may never send it
-	if a.receivedBody == nil || a.forwarded || waiting || isClosed(a.bodyRead) {
+	if a.receivedBody == nil || a.forwarded || a.discarded || waiting || isClosed(a.bodyRead) {
 		return
 	}
+	a.discarded = true
 	a.client.stream.SetReadDeadline(time.Now().Add(time.Second))
 	io.CopyN(io.Discard, a.receivedBody, maxDiscard) // the end shows in bodyRead
 	a.client.stream.SetReadDeadline(time.Time{})

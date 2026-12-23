@@ -172,22 +172,36 @@ func TestUnsendableResponse(t *testing.T) {
 		server := secure(t, http2)
 		authority := newCA(t)
 		p := New(Config{CA: authority, Transport: trusting(server), Logger: quiet().Logger})
+		p.OnRequest(func(ex *Exchange) error {
+			switch ex.Request.URL.Path {
+			case "/empty":
+				ex.Response = new(message.Response)
+			case "/interim":
+				ex.Response = message.NewResponse(103, "")
+			}
+			return nil
+		})
 		p.OnResponse(func(ex *Exchange) error {
+			if ex.Response.StatusCode != 200 {
+				return nil
+			}
 			ex.Response.SetBody([]byte("hello"))
 			ex.Response.Header.Add("Content-Length", "5")
 			return nil
 		})
 		p.OnError(func(ex *Exchange, _ error) {
-			if ex.Request.URL.Path == "/no-status" {
+			if ex.Request.URL.Path == "/no-error-page" {
 				ex.Response = message.NewResponse(1000, "")
 			}
 		})
 		_, client := start(t, p)
 		trust(client, authority.Certificate(), http2)
-		if res, _ := do(t, client, "GET", server.URL+"/two-lengths", ""); res.StatusCode != 502 {
-			t.Errorf("http2 %v: status %d", http2, res.StatusCode)
+		for _, path := range []string{"/two-lengths", "/empty", "/interim"} {
+			if res, _ := do(t, client, "GET", server.URL+path, ""); res.StatusCode != 502 {
+				t.Errorf("http2 %v, %s: status %d", http2, path, res.StatusCode)
+			}
 		}
-		if res, err := client.Get(server.URL + "/no-status"); err == nil {
+		if res, err := client.Get(server.URL + "/no-error-page"); err == nil {
 			t.Errorf("http2 %v: got %+v", http2, res)
 		}
 	}

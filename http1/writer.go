@@ -118,16 +118,32 @@ func writeChunks(w io.Writer, m *message.Message) error {
 	return err
 }
 
-// writeFixed sends exactly length bytes.
+// writeFixed sends exactly length bytes. The last ones wait until body has ended
+// without an error, because the message is complete with them.
 func writeFixed(w io.Writer, body io.Reader, length int64) error {
-	limited := &io.LimitedReader{R: body, N: length}
-	if err := writeAll(w, limited); err != nil {
-		return err
+	buf := copyBuffers.Get().(*[copySize]byte)
+	defer copyBuffers.Put(buf)
+	for length > 0 {
+		n, err := body.Read(buf[:min(copySize, length)])
+		length -= int64(n)
+		if length == 0 && err == nil {
+			err = expectEnd(body)
+		} else if length > 0 && err == io.EOF {
+			err = ErrBodyLength
+		}
+		if err == io.EOF {
+			err = nil
+		}
+		if n > 0 && (length > 0 || err == nil) {
+			if _, err := w.Write(buf[:n]); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if limited.N > 0 {
-		return ErrBodyLength
-	}
-	return expectEnd(body)
+	return nil
 }
 
 func writeAll(w io.Writer, body io.Reader) error {
