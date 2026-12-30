@@ -12,8 +12,17 @@ import (
 // CloseIdleConnections closes the connections that no request uses.
 func (t *Transport) CloseIdleConnections() {
 	t.mu.Lock()
-	idle, http2 := t.idle, t.http2
-	t.idle, t.count, t.http2 = nil, 0, nil
+	idle := t.idle
+	t.idle, t.count = nil, 0
+	var http2 []*http2Conn
+	for to, list := range t.http2 {
+		for _, cc := range slices.Clone(list) {
+			if cc.InFlight() == 0 {
+				t.removeHTTP2(to, cc)
+				http2 = append(http2, cc)
+			}
+		}
+	}
 	t.mu.Unlock()
 	for _, list := range idle {
 		for _, u := range list {
@@ -21,14 +30,8 @@ func (t *Transport) CloseIdleConnections() {
 			u.Close()
 		}
 	}
-	for to, list := range http2 {
-		for _, cc := range list {
-			if cc.InFlight() == 0 {
-				cc.Close()
-			} else {
-				t.keepHTTP2(to, cc)
-			}
-		}
+	for _, cc := range http2 {
+		cc.Close()
 	}
 }
 
