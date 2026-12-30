@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -750,5 +751,159 @@ func TestIdleLimitCountsCancelled(t *testing.T) {
 	case <-closed:
 	case <-time.After(3 * time.Second):
 		t.Error("every connection stays open")
+	}
+}
+
+// A new connection takes many requests until the server says how few it allows.
+// Those requests must not wait for each other. The test is not parallel, because its
+// load would disturb those with short time limits.
+func TestHTTP2FewStreams(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "hi")
+	}))
+	server.EnableHTTP2 = true
+	server.Config.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: 2}
+	server.StartTLS()
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	for range 10 {
+		transport := trusting(server)
+		var all sync.WaitGroup
+		for range 80 {
+			all.Go(func() {
+				for range 5 {
+					r := &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+					res, err := transport.RoundTrip(ctx, r)
+					if ctx.Err() != nil {
+						t.Error("a request waits without end")
+						return
+					}
+					if err == nil { // the server may refuse a few
+						res.ReadBody(10)
+					}
+				}
+			})
+		}
+		all.Wait()
+		transport.CloseIdleConnections()
+		if t.Failed() {
+			return
+		}
+	}
+}
+
+// A server can lower its limit just before a request is sent. Then the request must
+// not wait forever, and the connection stays usable.
+func TestHTTP2NoRoom(t *testing.T) {
+	t.Parallel()
+	server := secure(t, true) // only for its certificate
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: server.TLS.Certificates, NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	received := make(chan struct{}, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.ReadFull(conn, make([]byte, len("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")))
+		// SETTINGS with MAX_CONCURRENT_STREAMS 0
+		io.WriteString(conn, "\x00\x00\x06\x04\x00\x00\x00\x00\x00"+"\x00\x03\x00\x00\x00\x00")
+		for {
+			var head [9]byte
+			if _, err := io.ReadFull(conn, head[:]); err != nil {
+				return
+			}
+			io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(head[:])>>8))
+			if head[3] == 4 && head[4] == 1 { // SETTINGS, acknowledged
+				received <- struct{}{}
+			}
+		}
+	}()
+	transport := trusting(server)
+	transport.DialTimeout = 100 * time.Millisecond
+	defer transport.CloseIdleConnections()
+	target := &url.URL{Scheme: "https", Host: listener.Addr().String()}
+	to, err := routeTo(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.connect(t.Context(), to, []string{"h2"}); err != nil {
+		t.Fatal(err)
+	}
+	cc := transport.http2[to][0]
+	<-received
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	transport.mu.Lock()
+	cc.active = 1 // answered, but its context is not done
+	transport.mu.Unlock()
+	for range 2 {
+		cc.sending <- struct{}{}
+		transport.mu.Lock()
+		cc.active++
+		cc.idleSince = 0
+		if cc.unused() {
+			t.Error("the connection can be closed while a request waits for it")
+		}
+		transport.mu.Unlock()
+		r := &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+		if _, err := transport.sendHTTP2(ctx, cc, r); err != errNoRoom {
+			t.Fatalf("got error %v, want %v", err, errNoRoom)
+		}
+		transport.mu.Lock()
+		if cc.active != 1 || len(cc.sending) != 0 || cc.idleSince == 0 {
+			t.Errorf("%d requests count, want 1; %d block others; idle since %d", cc.active, len(cc.sending), cc.idleSince)
+		}
+		transport.mu.Unlock()
+	}
+}
+
+// pausedConn takes no data while paused is locked.
+type pausedConn struct {
+	net.Conn
+	paused *sync.Mutex
+}
+
+func (c pausedConn) Write(p []byte) (int, error) {
+	c.paused.Lock()
+	defer c.paused.Unlock()
+	return c.Conn.Write(p)
+}
+
+// A network that pauses for longer than DialTimeout is not a server without room.
+// StallTimeout is the limit for that.
+func TestHTTP2PausedNetwork(t *testing.T) {
+	t.Parallel()
+	server := secure(t, true)
+	var paused sync.Mutex
+	transport := trusting(server)
+	transport.DialTimeout = 200 * time.Millisecond
+	transport.Dial = func(ctx context.Context, address string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, "tcp", address)
+		return pausedConn{conn, &paused}, err
+	}
+	defer transport.CloseIdleConnections()
+	target, _ := url.Parse(server.URL)
+	send := func() error {
+		r := &message.Request{Method: "POST", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+		res, err := transport.RoundTrip(t.Context(), r)
+		if err == nil {
+			res.ReadBody(10)
+		}
+		return err
+	}
+	if err := send(); err != nil {
+		t.Fatal(err)
+	}
+	paused.Lock()
+	time.AfterFunc(3*transport.DialTimeout, paused.Unlock)
+	if err := send(); err != nil {
+		t.Error(err)
 	}
 }

@@ -69,7 +69,7 @@ type Transport struct {
 	// limit.
 
 	MaxHeadBytes int           // of a response head; default 256 KB
-	DialTimeout  time.Duration // for TCP, and again for TLS; default 10 s
+	DialTimeout  time.Duration // for TCP, again for TLS, and to wait for a busy HTTP/2 connection; default 10 s
 	IdleTimeout  time.Duration // of a connection without requests; default 90 s
 
 	// ResponseTimeout is how long a server may take to start its answer once it
@@ -143,7 +143,10 @@ func (t *Transport) RoundTrip(ctx context.Context, r *message.Request) (*message
 		if !sent {
 			res, err = t.sendNew(ctx, to, r)
 		}
-		if err == nil || try == 3 || ctx.Err() != nil || !refusedUnseen(err) || !again() {
+		if err == nil || try == 3 || ctx.Err() != nil {
+			return res, err
+		}
+		if noRoom := err == errNoRoom && repeatable(r); !noRoom && (!refusedUnseen(err) || !again()) {
 			return res, err
 		}
 	}
@@ -183,7 +186,7 @@ func (t *Transport) sendIdle(ctx context.Context, to route, r *message.Request) 
 		return nil, false, nil // it could spoil the connection for others
 	}
 	if usesHTTP2(to, r) {
-		if cc := t.reserveHTTP2(to); cc != nil {
+		if cc := t.reserveHTTP2(ctx, to); cc != nil {
 			noteReused(ctx, cc.server)
 			res, err := t.sendHTTP2(ctx, cc, r)
 			if err == nil || cc.Err() == nil || ctx.Err() != nil || !repeatable(r) {
@@ -219,6 +222,7 @@ func (t *Transport) sendNew(ctx context.Context, to route, r *message.Request) (
 			closeBody(r)
 			return nil, err
 		}
+		cc.sending <- struct{}{}
 		cc.Reserve() // before others can take all the room
 		cc.active++
 		if len(r.Problems) > 0 {

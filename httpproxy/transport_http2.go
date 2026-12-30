@@ -7,10 +7,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/batikanhyt/middleman/message"
 )
@@ -21,6 +23,11 @@ type http2Conn struct {
 	server Server
 	route  route
 
+	// sending has a value while a request has reserved room but its head is not sent.
+	// There must be only one: net/http sends one head at a time, and if the server
+	// lowers its limit, that one waits until the reservations of others are gone.
+	sending chan struct{}
+
 	// Transport.mu guards these.
 	active    int    // requests that are not over
 	idleSince uint64 // the Transport.turn when it became idle, or 0
@@ -28,9 +35,11 @@ type http2Conn struct {
 
 // unused reports whether nobody needs cc. InFlight alone is not enough: it counts a
 // cancelled request until the server answers a ping. active alone is not either: a
-// request counts there until its response body is closed or its context is done. The
-// caller holds Transport.mu.
-func (cc *http2Conn) unused() bool { return cc.active == 0 || cc.InFlight() == 0 }
+// request counts there until its response body is closed or its context is done.
+// InFlight also misses a request that waits to be sent. The caller holds Transport.mu.
+func (cc *http2Conn) unused() bool {
+	return cc.active == 0 || len(cc.sending) == 0 && cc.InFlight() == 0
+}
 
 func (t *Transport) newHTTP2(to route, conn *serverConn) (*http2Conn, error) {
 	single := &http.Transport{
@@ -48,7 +57,7 @@ func (t *Transport) newHTTP2(to route, conn *serverConn) (*http2Conn, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &http2Conn{ClientConn: cc, server: conn.server, route: to}, nil
+	return &http2Conn{ClientConn: cc, server: conn.server, route: to, sending: make(chan struct{}, 1)}, nil
 }
 
 // closeAfterUse closes cc once its reserved request is done.
@@ -136,19 +145,42 @@ func (t *Transport) removeHTTP2(cc *http2Conn) {
 	}
 }
 
-// reserveHTTP2 returns a connection with room for another request, or nil. It
-// holds t.mu, so that nobody closes the connection as idle in between.
-func (t *Transport) reserveHTTP2(to route) *http2Conn {
+// reserveHTTP2 returns a connection with room for another request, or nil. The
+// caller must call sendHTTP2, for which others wait.
+func (t *Transport) reserveHTTP2(ctx context.Context, to route) *http2Conn {
+	ctx, cancel := withLimit(ctx, t.dialTimeout())
+	defer cancel()
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, cc := range t.http2[to] {
-		if cc.Reserve() == nil {
-			cc.active++
-			cc.idleSince = 0
+	list := slices.Clone(t.http2[to])
+	t.mu.Unlock()
+	for _, cc := range list {
+		if cc.Available() == 0 {
+			continue
+		}
+		select {
+		case cc.sending <- struct{}{}:
+		case <-ctx.Done():
+			return nil
+		}
+		if t.use(cc) {
 			return cc
 		}
+		<-cc.sending
 	}
 	return nil
+}
+
+// use reserves room on cc, if it has any. It holds t.mu, so that nobody closes the
+// connection as idle in between.
+func (t *Transport) use(cc *http2Conn) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !slices.Contains(t.http2[cc.route], cc) || cc.Reserve() != nil {
+		return false
+	}
+	cc.active++
+	cc.idleSince = 0
+	return true
 }
 
 // releaseHTTP2 runs once for each request that active counts.
@@ -164,9 +196,41 @@ func (t *Transport) releaseHTTP2(cc *http2Conn) {
 	t.checkHTTP2(cc)
 }
 
+// errNoRoom means that a server lowered its limit just before a request was sent,
+// and that no other request ended in time.
+var errNoRoom = errors.New("httpproxy: the server allows no more requests on this connection")
+
 // sendHTTP2 sends r on a connection that has reserved room for it.
 func (t *Transport) sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Request) (*message.Response, error) {
-	release := sync.OnceFunc(func() { t.releaseHTTP2(cc) })
+	sendCtx, cancel := context.WithCancelCause(ctx)
+	release := sync.OnceFunc(func() {
+		cancel(nil)
+		t.releaseHTTP2(cc)
+	})
+	headSent := make(chan struct{})
+	sent := sync.OnceFunc(func() {
+		close(headSent)
+		<-cc.sending
+	})
+	if timeout := t.dialTimeout(); timeout > 0 {
+		go func() {
+			ticker := time.NewTicker(timeout)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-headSent:
+					return
+				case <-ticker.C:
+					// If there is room, the network is slow. StallTimeout is for that.
+					if cc.Available() == 0 && !isClosed(headSent) {
+						cancel(errNoRoom)
+						return
+					}
+				}
+			}
+		}()
+	}
+	sendCtx = httptrace.WithClientTrace(sendCtx, &httptrace.ClientTrace{WroteHeaders: sent})
 	req := &http.Request{
 		Method: r.Method,
 		URL:    r.URL,
@@ -190,8 +254,12 @@ func (t *Transport) sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Req
 		}
 		req.Body = newPipedBody(&watchedBody{r.Body, func() { setTrailer(req.Trailer, &r.Trailer) }}, req.ContentLength)
 	}
-	res, err := cc.RoundTrip(req.WithContext(ctx))
+	res, err := cc.RoundTrip(req.WithContext(sendCtx))
+	sent() // it may have failed before, and release looks at it
 	if err != nil {
+		if context.Cause(sendCtx) == errNoRoom {
+			err = errNoRoom
+		}
 		if req.Body != nil {
 			req.Body.Close() // net/http does not do it if it finds the request invalid
 		}
