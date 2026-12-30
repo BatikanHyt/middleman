@@ -3,6 +3,7 @@ package httpproxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
@@ -111,5 +112,63 @@ func TestWebSocketLimit(t *testing.T) {
 				t.Errorf("limit %d: the connection ended", limit)
 			}
 		}
+	}
+}
+
+// Hooks see nothing of a connection that has switched to another protocol than
+// WebSocket, so neither side may choose one.
+func TestOnlyWebSocketUpgrade(t *testing.T) {
+	const switched = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+	const plain = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+	for name, tt := range map[string]struct {
+		request, answer string // Upgrade lines
+		offered         string // what the server gets
+		status          int
+	}{
+		"websocket":            {"Upgrade: WebSocket\r\n", "Upgrade: websocket\r\n", "WebSocket", 101},
+		"second line":          {"Upgrade: websocket\r\nUpgrade: h2c\r\n", "", "", 200},
+		"second item":          {"Upgrade: websocket, h2c\r\n", "", "", 200},
+		"server chooses other": {"Upgrade: websocket\r\n", "Upgrade: h2c\r\n", "websocket", 502},
+		"server chooses two":   {"Upgrade: websocket\r\n", "Upgrade: websocket\r\nUpgrade: h2c\r\n", "websocket", 502},
+		"server does not say":  {"Upgrade: websocket\r\n", "X-Test: 1\r\n", "websocket", 502},
+		"server was not asked": {"", "Upgrade: websocket\r\n", "", 502},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			p := New(quiet())
+			p.transport.Dial = func(context.Context, string) (net.Conn, error) { return server, nil }
+			address, _ := start(t, p)
+			offered := make(chan string, 1)
+			go func() {
+				r, err := http.ReadRequest(bufio.NewReader(client))
+				if err != nil {
+					offered <- err.Error()
+					return
+				}
+				offered <- strings.Join(r.Header.Values("Upgrade"), "; ")
+				answer := plain
+				if tt.answer != "" {
+					answer = switched + tt.answer + "\r\n"
+				}
+				io.WriteString(client, answer)
+			}()
+
+			conn, err := net.Dial("tcp", address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(3 * time.Second))
+			io.WriteString(conn, "GET http://h/ HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\n"+tt.request+"\r\n")
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := <-offered; got != tt.offered || res.StatusCode != tt.status {
+				t.Errorf("the server was offered %q, want %q; status %d, want %d", got, tt.offered, res.StatusCode, tt.status)
+			}
+		})
 	}
 }
