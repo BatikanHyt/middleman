@@ -26,14 +26,16 @@ Changes since the first commits, for those who already use the library:
 - `InterceptOrReject` is a new answer for `OnTunnel`. It closes a tunnel that cannot be
   intercepted, where `Intercept` passes it through.
 - `Intercept` now recognises every request that the parser can read, also after an empty
-  line, with a long first line or with an unusual method. Malformed ones get status
-  400 and no longer pass unseen. A client that sends text without a line end now waits
-  up to a second for the server.
+  line, with a long first line or with an unusual method. Malformed ones, also those
+  without an HTTP version, get status 400 and no longer pass unseen. A client that
+  sends text without a line end now waits up to a second for the server.
+- `Shutdown` no longer waits for a tunnel whose client has not sent anything.
 - Only WebSocket upgrades reach a server: a request with several `Upgrade` values
   loses them all. A 101 response is refused with 502 unless its `Upgrade` header is
   the protocol that was asked for.
 - A `Connection` header from a client can no longer make the next proxy drop the
   `X-Forwarded-*` headers of a reverse proxy.
-- `Transport` keeps at most 256 idle HTTP/2 connections, and 32 for one server.
+- `Transport` keeps at most 256 idle HTTP/2 connections, and 32 for one server. When
+  there are more, it closes the one that has been idle for longest, for HTTP/1 too.
 - `ca.Authority` refuses names of more than 253 characters.
 - `Expect: 100-continue` also works in a list.
