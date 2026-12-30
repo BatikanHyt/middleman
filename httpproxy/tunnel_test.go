@@ -354,7 +354,7 @@ func TestRequestInTunnelIsRecognised(t *testing.T) {
 		"NUL in the target":  {"GET /\x00 HTTP/1.1\r\n" + host, 400},
 		"space before":       {" GET / HTTP/1.1\r\n" + host, 400},
 		"no version":         {"GET /secret\r\n\r\n", 400}, // HTTP/0.9
-		"no version, full":   {"get http://h/\n\r\n", 400},
+		"no version, full":   {"GET http://h/\n\r\n", 400},
 		"no version, alone":  {"GET /secret\r\n", 0}, // the head never ends, so there is no answer
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -383,6 +383,7 @@ func TestOtherProtocolPassesWhole(t *testing.T) {
 		"HTTP/2":             {"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 0},
 		"long binary":        {strings.Repeat("é", 4000) + "\x00", 0},
 		"IRC":                {"NICK bob\r\n", 0},
+		"memcached":          {"get /path\r\n", 0},
 		"XMPP":               {"<stream:stream to='h'>", 0},
 		"git":                {"003egit-upload-pack /a.git\x00host=h\x00", 0},
 		"binary, space":      {" \x02\x00\x00", 0},

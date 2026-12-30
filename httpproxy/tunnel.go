@@ -218,8 +218,9 @@ func isRequestLine(line string) bool {
 		return true
 	}
 	// HTTP/0.9 has no version. The parser refuses it, but some servers answer.
+	// In small letters it is a memcached command.
 	words := strings.Fields(line)
-	if len(words) < 2 || !ascii.EqualFold(words[0], "GET") {
+	if len(words) < 2 || words[0] != "GET" {
 		return false
 	}
 	target := strings.ToLower(words[1])
