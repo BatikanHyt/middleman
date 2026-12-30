@@ -49,10 +49,10 @@ const (
 // Tunnel is a connection that a client opened through the proxy with the HTTP
 // method CONNECT.
 //
-// The server name that the client asks for in TLS is not known here, and can differ
-// from Host. Hooks cannot see it. When a tunnel is intercepted, the server gets that
-// name before OnRequest runs, or with Config.LazyConnect together with the first
-// request.
+// The server name that the client asks for in TLS can differ from Host. OnTunnel and
+// OnRequest cannot see it. When a tunnel is intercepted, the server gets that name
+// before OnRequest runs, or with Config.LazyConnect together with the first request.
+// Later hooks find it in Exchange.Server.TLS.ServerName.
 type Tunnel struct {
 	Conn *Conn
 	// Host is the target with its port, such as "example.com:443". It is spelled as
@@ -136,7 +136,13 @@ func (c *client) intercept(t *Tunnel, strict bool) {
 		wait = c.proxy.config.HeadTimeout
 	}
 	c.stream.SetReadDeadline(deadline(wait))
+	if !c.proxy.setIdle(c.Conn, true) { // so that Shutdown does not wait for a silent client
+		return
+	}
 	first, err := inside.Peek(1)
+	if !c.proxy.setIdle(c.Conn, false) {
+		return
+	}
 	isTLS := len(first) == 1 && first[0] == 0x16
 	isHTTP := false
 	if !isTLS && err == nil {
@@ -175,7 +181,7 @@ var errNotIntercepted = errors.New("httpproxy: tunnel closed, because it has nei
 // returns what it has read. What the parser would refuse as malformed counts as
 // HTTP too, because a server may accept it. No limit is a maxBytes of zero.
 func readStart(r *bufio.Reader, maxBytes int) (start []byte, isHTTP bool) {
-	line := 0 // where the first line starts that is not empty
+	line := 0 // where the first line starts, without empty lines and spaces before it
 	inMethod := true
 	for maxBytes == 0 || len(start) < maxBytes {
 		b, err := r.ReadByte()
@@ -184,27 +190,40 @@ func readStart(r *bufio.Reader, maxBytes int) (start []byte, isHTTP bool) {
 		}
 		start = append(start, b)
 		switch {
-		case (b == '\r' || b == '\n') && line == len(start)-1:
+		case line == len(start)-1 && strings.IndexByte("\r\n\t ", b) >= 0:
 			line++
 		case b == '\n':
 			return start, isRequestLine(string(start[line:]))
 		case b == ' ' || b == '\t':
 			inMethod = false
-		case inMethod && (b < ' ' || b == 0x7f): // binary, so a line may never end
+		case inMethod && !ascii.IsToken(string(b)):
+			return start, false // at once, because a line may never end
+		case b == 0 && !isLetter(start[line]):
+			// Binary, for example from git. After a word it can still be a
+			// malformed request.
 			return start, false
 		}
 	}
-	// Too long for the parser too, which then refuses it.
-	method, _, _ := strings.Cut(string(start[line:]), " ")
-	return start, method == "" || ascii.IsToken(method)
+	// Too long for the parser too, which refuses it if it can be a request.
+	return start, line == len(start) || !inMethod
 }
+
+func isLetter(b byte) bool { return 'a' <= b|0x20 && b|0x20 <= 'z' }
 
 func isRequestLine(line string) bool {
 	if strings.TrimRight(line, "\r\n") == "PRI * HTTP/2.0" {
 		return false // the parser takes it for a request, but HTTP/2 follows
 	}
-	_, err := message.ParseRequest(line)
-	return err == nil
+	if _, err := message.ParseRequest(line); err == nil {
+		return true
+	}
+	// HTTP/0.9 has no version. The parser refuses it, but some servers answer.
+	words := strings.Fields(line)
+	if len(words) < 2 || !ascii.EqualFold(words[0], "GET") {
+		return false
+	}
+	target := strings.ToLower(words[1])
+	return strings.HasPrefix(target, "/") || strings.HasPrefix(target, "http")
 }
 
 func (c *client) interceptTLS(t *Tunnel, inside *bufio.Reader) {
