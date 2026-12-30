@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -750,5 +751,109 @@ func TestIdleLimitCountsCancelled(t *testing.T) {
 	case <-closed:
 	case <-time.After(3 * time.Second):
 		t.Error("every connection stays open")
+	}
+}
+
+// A new connection takes many requests until the server says how few it allows.
+// Those requests must not wait for each other.
+func TestHTTP2FewStreams(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "hi")
+	}))
+	server.EnableHTTP2 = true
+	server.Config.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: 2}
+	server.StartTLS()
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	for range 20 {
+		transport := trusting(server)
+		var all sync.WaitGroup
+		for range 80 {
+			all.Go(func() {
+				for range 5 {
+					r := &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+					res, err := transport.RoundTrip(ctx, r)
+					if err != nil {
+						if !refusedUnseen(err) { // a busy server may do that a few times
+							t.Error(err)
+						}
+						return
+					}
+					res.ReadBody(10)
+				}
+			})
+		}
+		all.Wait()
+		transport.CloseIdleConnections()
+		if t.Failed() {
+			return
+		}
+	}
+}
+
+// A server can lower its limit just before a request is sent. Then the request must
+// not wait forever, and the connection stays usable.
+func TestHTTP2NoRoom(t *testing.T) {
+	t.Parallel()
+	server := secure(t, true) // only for its certificate
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: server.TLS.Certificates, NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	received := make(chan struct{}, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.ReadFull(conn, make([]byte, len("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")))
+		// SETTINGS with MAX_CONCURRENT_STREAMS 0
+		io.WriteString(conn, "\x00\x00\x06\x04\x00\x00\x00\x00\x00"+"\x00\x03\x00\x00\x00\x00")
+		for {
+			var head [9]byte
+			if _, err := io.ReadFull(conn, head[:]); err != nil {
+				return
+			}
+			io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(head[:])>>8))
+			if head[3] == 4 && head[4] == 1 { // SETTINGS, acknowledged
+				received <- struct{}{}
+			}
+		}
+	}()
+	transport := trusting(server)
+	transport.DialTimeout = 100 * time.Millisecond
+	defer transport.CloseIdleConnections()
+	target := &url.URL{Scheme: "https", Host: listener.Addr().String()}
+	to, err := routeTo(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.connect(t.Context(), to, []string{"h2"}); err != nil {
+		t.Fatal(err)
+	}
+	cc := transport.http2[to][0]
+	<-received
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for range 2 {
+		cc.sending <- struct{}{}
+		transport.mu.Lock()
+		cc.active++
+		if cc.unused() {
+			t.Error("the connection can be closed while a request waits for it")
+		}
+		transport.mu.Unlock()
+		r := &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+		if _, err := transport.sendHTTP2(ctx, cc, r); err != errNoRoom {
+			t.Fatalf("got error %v, want %v", err, errNoRoom)
+		}
+	}
+	if cc.active != 0 || len(cc.sending) != 0 {
+		t.Errorf("%d requests still count, %d block others", cc.active, len(cc.sending))
 	}
 }

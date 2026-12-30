@@ -38,5 +38,7 @@ Changes since the first commits, for those who already use the library:
   `X-Forwarded-*` headers of a reverse proxy.
 - `Transport` keeps at most 256 idle HTTP/2 connections, and 32 for one server. When
   there are more, it closes the one that has been idle for longest, for HTTP/1 too.
+- Many requests at once to an HTTP/2 server that allows only a few no longer wait for
+  each other without end.
 - `ca.Authority` refuses names of more than 253 characters.
 - `Expect: 100-continue` also works in a list.
