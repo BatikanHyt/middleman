@@ -26,9 +26,10 @@ Changes since the first commits, for those who already use the library:
 - `InterceptOrReject` is a new answer for `OnTunnel`. It closes a tunnel that cannot be
   intercepted, where `Intercept` passes it through.
 - `Intercept` now recognises every request that the parser can read, also after an empty
-  line, with a long first line or with an unusual method. Malformed ones, also those
-  without an HTTP version, get status 400 and no longer pass unseen. A client that
-  sends text without a line end now waits up to a second for the server.
+  line, with a long first line or with an unusual method. Most malformed ones, also
+  those without an HTTP version, get status 400 and no longer pass unseen. Only
+  `InterceptOrReject` stops them all. A client that sends text without a line end now
+  waits up to a second for the server.
 - `Shutdown` no longer waits for a tunnel whose client has not sent anything.
 - Only WebSocket upgrades reach a server: a request with several `Upgrade` values
   loses them all. A 101 response is refused with 502 unless its `Upgrade` header is
