@@ -27,8 +27,8 @@ type entry struct {
 }
 
 // Leaf returns a server certificate for host, which is a DNS name or an IP
-// address. A name of more than 253 characters is an error. Certificates are cached and shared, so the caller must not modify
-// them.
+// address. A name of more than 253 characters is an error. Certificates are cached
+// and shared, so the caller must not modify them.
 func (a *Authority) Leaf(host string) (*tls.Certificate, error) {
 	host = normalize(host)
 	if host == "" {

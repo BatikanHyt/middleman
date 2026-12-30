@@ -35,12 +35,13 @@ final dot before you compare. In `Tunnel.Host` and `Host`, first split off the p
 Two things get past such a hook unless you act:
 
 - An intercepted tunnel that has neither TLS nor an HTTP/1 request is passed through,
-  and so is one whose client stays silent for a second. Only `OnTunnelData` sees that
-  traffic. If clients may try to avoid your hooks, return `InterceptOrReject` in
+  and so is one whose client does not send a whole request line within a second.
+  Only `OnTunnelData` sees that traffic. If clients may try to avoid your hooks, return `InterceptOrReject` in
   `OnTunnel`. Protocols in which the server speaks first then stop working.
-- In TLS, a client can ask for another server name than the host of its tunnel. Hooks
-  cannot see that name. The server gets it before `OnRequest` runs, or with
-  `Config.LazyConnect` together with the first request. If a server has sites that
+- In TLS, a client can ask for another server name than the host of its tunnel.
+  `OnTunnel` and `OnRequest` cannot see that name. The server gets it before
+  `OnRequest` runs, or with `Config.LazyConnect` together with the first request.
+  From `OnResponse` on, it is in `Exchange.Server.TLS.ServerName`. If a server has sites that
   clients must not reach, block its address or check in the server.
 
 ## As a reverse proxy
@@ -60,6 +61,8 @@ Two things get past such a hook unless you act:
 
 - `X-Forwarded-*` and `Forwarded` headers from clients are removed. If your server
   trusts another one, such as `X-Real-IP`, remove it in `OnRequest`.
+- If your hook adds such a header itself, a client can still name it in `Connection`,
+  and a proxy behind this one then drops it. Remove that name from `Connection` too.
 - The path in `Reverse.Target` is not a wall. `/../admin` is sent on as it is, and
   your server may resolve it. Check paths in the server.
 

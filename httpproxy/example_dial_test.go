@@ -42,7 +42,9 @@ func isPublic(ip netip.Addr) bool {
 }
 
 // This Transport refuses private and local addresses. Control runs after the name
-// has been looked up, so a public name with a private address is refused too.
+// has been looked up, so a public name with a private address is refused too. It does
+// not cover addresses in public ranges that a cloud platform uses inside, such as
+// 168.63.129.16 in Azure.
 func ExampleTransport_publicOnly() {
 	dialer := net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
 		target, err := netip.ParseAddrPort(address)
