@@ -154,7 +154,7 @@ func (c *client) handle(req *message.Request) bool {
 		http10:    req.Proto == "HTTP/1.0",
 		keepAlive: keepsAlive(&req.Message),
 	}
-	c.wantContinue = req.Body != nil && ascii.EqualFold(req.Header.Get("Expect"), "100-continue")
+	c.wantContinue = req.Body != nil && hasListItem(&req.Header, "Expect", "100-continue")
 	c.reader.OnBody(c.startBody, func(complete bool) {
 		if !x.forwarded {
 			x.noteBody() // a hook has read the body
@@ -329,7 +329,7 @@ func (c *client) direct(ex *Exchange) (refusal *message.Response) {
 	req.Header.Del("Proxy-Connection")
 
 	// Servers stay with HTTP/1 if they are not offered another protocol.
-	if !hasToken(&req.Message, "upgrade") || !ascii.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+	if !hasToken(&req.Message, "upgrade") || !ascii.EqualFold(onlyUpgrade(&req.Header), "websocket") {
 		req.Header.Del("Upgrade")
 	} else if len(c.proxy.onWebSocketMessage) > 0 {
 		req.Header.Del("Sec-WebSocket-Extensions") // keeps messages uncompressed

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,7 +42,9 @@ const (
 // how Exchange.Server is filled in.
 //
 // A 101 response has a Body that is also an io.Writer. It is the connection to
-// the server, which now speaks the other protocol.
+// the server, which now speaks the other protocol. A Transport only returns one if
+// the Upgrade headers of the request and the response name the same single
+// protocol, and otherwise an error.
 type RoundTripper interface {
 	RoundTrip(ctx context.Context, r *message.Request) (*message.Response, error)
 }
@@ -500,8 +503,11 @@ func (u *upstream) readResponse(r *message.Request) (*message.Response, error) {
 		if err != nil {
 			return nil, err
 		}
-		if res.StatusCode == 101 && !r.Header.Has("Upgrade") {
-			return nil, errors.New("server switched protocols without being asked")
+		if res.StatusCode == 101 {
+			asked := onlyUpgrade(&r.Header)
+			if asked == "" || !ascii.EqualFold(onlyUpgrade(&res.Header), asked) {
+				return nil, errors.New("server switched to a protocol that it was not asked for")
+			}
 		}
 		if res.StatusCode/100 != 1 || res.StatusCode == 101 {
 			return res, nil
@@ -525,15 +531,22 @@ func keepsAlive(m *message.Message) bool {
 
 // hasToken reports whether the Connection header contains token.
 func hasToken(m *message.Message, token string) bool {
-	for name, value := range m.Header.All() {
-		if !ascii.EqualFold(name, "Connection") && !ascii.EqualFold(name, "Proxy-Connection") {
-			continue
-		}
-		if ascii.HasListItem(value, token) {
-			return true
-		}
+	return hasListItem(&m.Header, "Connection", token) || hasListItem(&m.Header, "Proxy-Connection", token)
+}
+
+// hasListItem reports whether one of the fields called name lists item.
+func hasListItem(h *message.Header, name, item string) bool {
+	return slices.ContainsFunc(h.Values(name), func(list string) bool { return ascii.HasListItem(list, item) })
+}
+
+// onlyUpgrade returns the protocol in the Upgrade header, or "" if there is not
+// exactly one. With several, the other side could choose one that nobody checked.
+func onlyUpgrade(h *message.Header) string {
+	values := h.Values("Upgrade")
+	if len(values) != 1 || strings.Contains(values[0], ",") {
+		return ""
 	}
-	return false
+	return values[0]
 }
 
 // limit returns the value of a setting. Zero means no limit.

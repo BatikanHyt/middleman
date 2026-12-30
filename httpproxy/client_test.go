@@ -158,6 +158,7 @@ func TestRawClient(t *testing.T) {
 		"malformed":   {"GET http://h/ HTTP/1.1\r\nHost : h\r\n\r\n", "", "HTTP/1.1 400 "},
 		"not a proxy": {"GET / HTTP/1.1\r\nHost: h\r\n\r\n", "", "HTTP/1.1 400 "},
 		"expect":      {"POST " + server.URL + "/ HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n", "hi", "HTTP/1.1 100 "},
+		"expect list": {"POST " + server.URL + "/ HTTP/1.1\r\nHost: h\r\nExpect: 100-continue, 100-continue\r\nContent-Length: 2\r\n\r\n", "hi", "HTTP/1.1 100 "},
 	} {
 		conn, err := net.Dial("tcp", address)
 		if err != nil {
