@@ -375,11 +375,8 @@ func (r *Reverse) direct(ex *Exchange) {
 		req.Header.Set("Host", r.Target.Host)
 	}
 
-	req.Header.DeleteFunc(func(name, _ string) bool {
-		// Some servers read X_Forwarded_For as X-Forwarded-For.
-		name = strings.ReplaceAll(strings.ToLower(name), "_", "-")
-		return name == "forwarded" || strings.HasPrefix(name, "x-forwarded-")
-	})
+	req.Header.DeleteFunc(func(name, _ string) bool { return isForwarding(name) })
+	keepForwarding(&req.Header)
 	if r.SetForwarded {
 		client := ex.Conn.RemoteAddr.String()
 		if ip, _, err := net.SplitHostPort(client); err == nil {
@@ -392,5 +389,34 @@ func (r *Reverse) direct(ex *Exchange) {
 		req.Header.Add("X-Forwarded-For", client)
 		req.Header.Add("X-Forwarded-Host", host)
 		req.Header.Add("X-Forwarded-Proto", proto)
+	}
+}
+
+func isForwarding(name string) bool {
+	// Some servers read X_Forwarded_For as X-Forwarded-For.
+	name = strings.ReplaceAll(strings.ToLower(name), "_", "-")
+	return name == "forwarded" || strings.HasPrefix(name, "x-forwarded-")
+}
+
+// keepForwarding removes the names of forwarding headers from Connection. The next
+// proxy removes what is named there, so a client could hide its address.
+func keepForwarding(h *message.Header) {
+	var kept []string
+	found := false
+	for _, list := range h.Values("Connection") {
+		for name := range strings.SplitSeq(list, ",") {
+			if name = ascii.Trim(name); isForwarding(name) {
+				found = true
+			} else if name != "" {
+				kept = append(kept, name)
+			}
+		}
+	}
+	switch {
+	case !found: // leave the bytes alone
+	case len(kept) == 0:
+		h.Del("Connection")
+	default:
+		h.Set("Connection", strings.Join(kept, ", "))
 	}
 }

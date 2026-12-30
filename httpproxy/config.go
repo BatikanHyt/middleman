@@ -82,7 +82,8 @@ type Reverse struct {
 	// KeepHost sends the Host header of the client instead of the target's.
 	KeepHost bool
 	// SetForwarded adds X-Forwarded-For, -Host and -Proto. Such headers from the
-	// client are always removed, because clients can forge them.
+	// client are always removed, because clients can forge them, and so are their
+	// names in the Connection header, which would make the next proxy drop them.
 	SetForwarded bool
 }
 

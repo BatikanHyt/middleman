@@ -67,6 +67,27 @@ func TestReverse(t *testing.T) {
 	}
 }
 
+// A proxy behind this one removes the headers that Connection names. A client must
+// not hide its address that way.
+func TestForwardedSurvivesConnection(t *testing.T) {
+	target, _ := url.Parse("http://server")
+	for sent, want := range map[string]string{
+		"Connection: X-Forwarded-For\r\n":                                         "",
+		"Connection: keep-alive,x-forwarded-proto , TE\r\n":                       "Connection: keep-alive, TE\r\n",
+		"Connection: upgrade\r\nConnection: X_Forwarded_Host, Forwarded, foo\r\n": "Connection: upgrade, foo\r\n",
+		"Connection: keep-alive,TE\r\n":                                           "Connection: keep-alive,TE\r\n",
+	} {
+		r, err := message.ParseRequest("GET / HTTP/1.1\r\nHost: h\r\n" + sent + "\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		(&Reverse{Target: target}).direct(&Exchange{Request: r})
+		if got, _ := r.Header.AppendTo(nil); string(got) != "Host: server\r\n"+want {
+			t.Errorf("%q: got %q", sent, got)
+		}
+	}
+}
+
 // A request that a hook answered or refused must never reach the server.
 func TestBlocked(t *testing.T) {
 	server, requests, _ := echo(t)
