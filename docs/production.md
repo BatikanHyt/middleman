@@ -19,13 +19,29 @@ database on `localhost` or the login data of a cloud server at `169.254.169.254`
 To block that, check the address in `Transport.Dial`. This
 [example](https://pkg.go.dev/github.com/batikanhyt/middleman/httpproxy#example-Transport-PublicOnly)
 does it after the name has been looked up, so a public name that points to a
-private address is blocked too.
+private address is blocked too. It also covers ranges that are neither private nor
+public, such as `100.64.0.0/10`.
 
 A hook that allows or blocks hosts must cover three places:
 
 - `OnTunnel`, or traffic that is passed through is never checked
 - `Request.URL`, which decides where the request goes
 - the `Host` header, which can name another site on the same server
+
+The proxy leaves the spelling of a host as the client sent it. `EXAMPLE.com` and
+`example.com.` are the same host as `example.com`, so ignore case and remove one
+final dot before you compare. In `Tunnel.Host` and `Host`, first split off the port.
+
+Two things get past such a hook unless you act:
+
+- An intercepted tunnel that has neither TLS nor an HTTP/1 request is passed through,
+  and so is one whose client stays silent for a second. Only `OnTunnelData` sees that
+  traffic. If clients may try to avoid your hooks, return `InterceptOrReject` in
+  `OnTunnel`. Protocols in which the server speaks first then stop working.
+- In TLS, a client can ask for another server name than the host of its tunnel. Hooks
+  cannot see that name. The server gets it before `OnRequest` runs, or with
+  `Config.LazyConnect` together with the first request. If a server has sites that
+  clients must not reach, block its address or check in the server.
 
 ## As a reverse proxy
 

@@ -33,6 +33,7 @@ package main
 
 import (
 	"log"
+	"strings"
 
 	"github.com/batikanhyt/middleman/httpproxy"
 	"github.com/batikanhyt/middleman/message"
@@ -42,7 +43,9 @@ func main() {
 	p := httpproxy.New(httpproxy.Config{})
 
 	p.OnRequest(func(ex *httpproxy.Exchange) error {
-		if ex.Request.URL.Hostname() == "ads.example" {
+		// Clients may write ADS.example or ads.example. for the same host.
+		host := strings.TrimSuffix(ex.Request.URL.Hostname(), ".")
+		if strings.EqualFold(host, "ads.example") {
 			ex.Response = message.NewResponse(403, "blocked\n")
 		}
 		return nil
@@ -80,6 +83,9 @@ trusts the certificate.
 
 Applications that pin certificates refuse to be intercepted. Return `PassThrough`
 for them in `OnTunnel`.
+
+Tunnels with other protocols are passed through without `OnRequest`. If clients could
+use that to avoid your hooks, return `InterceptOrReject`, which closes such tunnels.
 
 The proxy checks the certificates of servers. To accept a private authority, or to
 send a client certificate, give it a `Transport` with other TLS settings:
@@ -218,6 +224,9 @@ memory. You can change each of them, and a negative value turns it off.
 
 Some things have no limit: the size of a streamed body, how long a server pauses
 in the middle of a response, and how long a tunnel or WebSocket stays silent.
+
+The proxy keeps up to 256 idle connections to servers for HTTP/1 and as many for
+HTTP/2, and up to 32 of each for one server. You cannot change this.
 
 To limit the number of clients, give `Serve` a listener such as
 `netutil.LimitListener` from `golang.org/x/net`. To go through another proxy or

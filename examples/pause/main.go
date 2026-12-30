@@ -39,7 +39,7 @@ func main() {
 		log.Fatal(err)
 	}
 	p := httpproxy.New(httpproxy.Config{CA: authority})
-	p.Use(&pauser{host: os.Args[1], input: readLines()})
+	p.Use(&pauser{host: strings.TrimSuffix(os.Args[1], "."), input: readLines()})
 	log.Println("listening on 127.0.0.1:8080")
 	log.Fatal(p.ListenAndServe("127.0.0.1:8080"))
 }
@@ -54,7 +54,8 @@ type pauser struct {
 func (p *pauser) Register(proxy *httpproxy.Proxy) { proxy.OnRequest(p.pause) }
 
 func (p *pauser) pause(ex *httpproxy.Exchange) error {
-	if ex.Request.URL.Hostname() != p.host {
+	// Clients may use capital letters and a final dot for the same host.
+	if !strings.EqualFold(strings.TrimSuffix(ex.Request.URL.Hostname(), "."), p.host) {
 		return nil
 	}
 	p.mu.Lock()
