@@ -840,10 +840,14 @@ func TestHTTP2NoRoom(t *testing.T) {
 	<-received
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	transport.mu.Lock()
+	cc.active = 1 // answered, but its context is not done
+	transport.mu.Unlock()
 	for range 2 {
 		cc.sending <- struct{}{}
 		transport.mu.Lock()
 		cc.active++
+		cc.idleSince = 0
 		if cc.unused() {
 			t.Error("the connection can be closed while a request waits for it")
 		}
@@ -852,8 +856,54 @@ func TestHTTP2NoRoom(t *testing.T) {
 		if _, err := transport.sendHTTP2(ctx, cc, r); err != errNoRoom {
 			t.Fatalf("got error %v, want %v", err, errNoRoom)
 		}
+		transport.mu.Lock()
+		if cc.active != 1 || len(cc.sending) != 0 || cc.idleSince == 0 {
+			t.Errorf("%d requests count, want 1; %d block others; idle since %d", cc.active, len(cc.sending), cc.idleSince)
+		}
+		transport.mu.Unlock()
 	}
-	if cc.active != 0 || len(cc.sending) != 0 {
-		t.Errorf("%d requests still count, %d block others", cc.active, len(cc.sending))
+}
+
+// pausedConn takes no data while paused is locked.
+type pausedConn struct {
+	net.Conn
+	paused *sync.Mutex
+}
+
+func (c pausedConn) Write(p []byte) (int, error) {
+	c.paused.Lock()
+	defer c.paused.Unlock()
+	return c.Conn.Write(p)
+}
+
+// A network that pauses for longer than DialTimeout is not a server without room.
+// StallTimeout is the limit for that.
+func TestHTTP2PausedNetwork(t *testing.T) {
+	t.Parallel()
+	server := secure(t, true)
+	var paused sync.Mutex
+	transport := trusting(server)
+	transport.DialTimeout = 200 * time.Millisecond
+	transport.Dial = func(ctx context.Context, address string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, "tcp", address)
+		return pausedConn{conn, &paused}, err
+	}
+	defer transport.CloseIdleConnections()
+	target, _ := url.Parse(server.URL)
+	send := func() error {
+		r := &message.Request{Method: "POST", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+		res, err := transport.RoundTrip(t.Context(), r)
+		if err == nil {
+			res.ReadBody(10)
+		}
+		return err
+	}
+	if err := send(); err != nil {
+		t.Fatal(err)
+	}
+	paused.Lock()
+	time.AfterFunc(3*transport.DialTimeout, paused.Unlock)
+	if err := send(); err != nil {
+		t.Error(err)
 	}
 }

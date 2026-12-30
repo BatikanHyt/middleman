@@ -207,17 +207,29 @@ func (t *Transport) sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Req
 		cancel(nil)
 		t.releaseHTTP2(cc)
 	})
-	var expiry *time.Timer
-	if timeout := t.dialTimeout(); timeout > 0 {
-		expiry = time.AfterFunc(timeout, func() { cancel(errNoRoom) })
-	}
+	headSent := make(chan struct{})
 	sent := sync.OnceFunc(func() {
-		if expiry != nil {
-			expiry.Stop()
-		}
+		close(headSent)
 		<-cc.sending
 	})
-	defer sent() // it may have failed before
+	if timeout := t.dialTimeout(); timeout > 0 {
+		go func() {
+			ticker := time.NewTicker(timeout)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-headSent:
+					return
+				case <-ticker.C:
+					// If there is room, the network is slow. StallTimeout is for that.
+					if cc.Available() == 0 && !isClosed(headSent) {
+						cancel(errNoRoom)
+						return
+					}
+				}
+			}
+		}()
+	}
 	sendCtx = httptrace.WithClientTrace(sendCtx, &httptrace.ClientTrace{WroteHeaders: sent})
 	req := &http.Request{
 		Method: r.Method,
@@ -243,6 +255,7 @@ func (t *Transport) sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Req
 		req.Body = newPipedBody(&watchedBody{r.Body, func() { setTrailer(req.Trailer, &r.Trailer) }}, req.ContentLength)
 	}
 	res, err := cc.RoundTrip(req.WithContext(sendCtx))
+	sent() // it may have failed before, and release looks at it
 	if err != nil {
 		if context.Cause(sendCtx) == errNoRoom {
 			err = errNoRoom
