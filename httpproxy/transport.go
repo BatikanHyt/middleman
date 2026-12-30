@@ -51,8 +51,9 @@ type RoundTripper interface {
 
 // Transport is the default RoundTripper. It keeps idle connections for later
 // requests: up to 32 for one server and 256 in total, counted separately for
-// HTTP/1 and HTTP/2. HTTP/1 requests are sent with HTTP/1. HTTP/2 requests are sent with
-// HTTP/2 if the server supports it.
+// HTTP/1 and HTTP/2. When there are more, it closes the one that has been idle for
+// longest. HTTP/1 requests are sent with HTTP/1. HTTP/2 requests are sent with HTTP/2
+// if the server supports it.
 //
 // It sends a request again if a reused connection turns out to be closed and the
 // method is GET, HEAD, OPTIONS or TRACE without a body. An HTTP/2 server can also
@@ -92,8 +93,7 @@ type Transport struct {
 	idle  map[route][]*upstream // most recently used last
 	count int
 	http2 map[route][]*http2Conn // also those in use
-	// idleHTTP2 is how many of http2 have idle set.
-	idleHTTP2 int
+	turn  uint64                 // counts how often a connection became idle
 }
 
 // route is what a connection must have in common with a request to carry it.
@@ -110,6 +110,7 @@ type upstream struct {
 	server    Server
 	route     route
 	reader    *http1.Reader
+	idleSince uint64      // the Transport.turn when it became idle
 	stopWatch func()      // set while idle
 	expiry    *time.Timer // set while idle, unless that has no limit
 
@@ -184,7 +185,7 @@ func (t *Transport) sendIdle(ctx context.Context, to route, r *message.Request) 
 	if usesHTTP2(to, r) {
 		if cc := t.reserveHTTP2(to); cc != nil {
 			noteReused(ctx, cc.server)
-			res, err := sendHTTP2(ctx, cc, r)
+			res, err := t.sendHTTP2(ctx, cc, r)
 			if err == nil || cc.Err() == nil || ctx.Err() != nil || !repeatable(r) {
 				return res, true, err
 			}
@@ -219,12 +220,13 @@ func (t *Transport) sendNew(ctx context.Context, to route, r *message.Request) (
 			return nil, err
 		}
 		cc.Reserve() // before others can take all the room
+		cc.active++
 		if len(r.Problems) > 0 {
 			closeAfterUse(cc)
 		} else {
-			t.addHTTP2(to, cc)
+			t.addHTTP2(cc)
 		}
-		return sendHTTP2(ctx, cc, r)
+		return t.sendHTTP2(ctx, cc, r)
 	}
 	u := t.newUpstream(to, conn)
 	u.refusedHTTP2 = usesHTTP2(to, r)
@@ -257,7 +259,7 @@ func (t *Transport) connect(ctx context.Context, to route, protocols []string) (
 	if conn.protocol() == "h2" {
 		cc, err := t.newHTTP2(to, conn)
 		if err == nil {
-			t.addHTTP2(to, cc)
+			t.addHTTP2(cc)
 		}
 		return "h2", err
 	}

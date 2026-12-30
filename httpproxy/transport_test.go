@@ -610,66 +610,145 @@ func refuseSecond(conn net.Conn, refusal string) {
 }
 
 // Each idle connection holds a file and memory, and a client can cause one for
-// every name it asks for.
-func TestHTTP2IdleLimit(t *testing.T) {
+// every name it asks for. That must not keep others from using theirs again.
+func TestIdleLimit(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, "hi")
-	}))
-	server.EnableHTTP2 = true
-	closed := make(chan struct{}, 2*maxIdle)
-	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateClosed {
-			closed <- struct{}{}
-		}
-	}
-	server.StartTLS()
-	defer server.Close()
-	transport := &Transport{
-		TLS: &tls.Config{InsecureSkipVerify: true},
-		Dial: func(ctx context.Context, _ string) (net.Conn, error) {
-			return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
-		},
-	}
-	defer transport.CloseIdleConnections()
-	open := func(host string) {
-		t.Helper()
-		to := route{"https", host + ":443", host}
-		if protocol, err := transport.connect(t.Context(), to, []string{"h2"}); protocol != "h2" || err != nil {
-			t.Fatalf("got %q, %v", protocol, err)
-		}
-	}
-	expectClosed := func(why string) {
-		t.Helper()
-		select {
-		case <-closed:
-		case <-time.After(3 * time.Second):
-			t.Fatalf("%s: every connection stays open", why)
-		}
-	}
+	for proto, protocol := range map[string]string{"HTTP/1.1": "http/1.1", "HTTP/2.0": "h2"} {
+		t.Run(protocol, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, "hi")
+			}))
+			server.EnableHTTP2 = true
+			closed := make(chan struct{}, 2*maxIdle)
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					closed <- struct{}{}
+				}
+			}
+			server.StartTLS()
+			defer server.Close()
+			dials := 0
+			transport := &Transport{
+				TLS: &tls.Config{InsecureSkipVerify: true},
+				Dial: func(ctx context.Context, _ string) (net.Conn, error) {
+					dials++
+					return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
+				},
+			}
+			defer transport.CloseIdleConnections()
+			protocols := []string{protocol}
+			to := func(host string) route { return route{"https", host + ":443", host} }
+			open := func(host string) {
+				t.Helper()
+				if got, err := transport.connect(t.Context(), to(host), protocols); got != protocol || err != nil {
+					t.Fatalf("got %q, %v", got, err)
+				}
+				if transport.ready(to(host), protocols) == "" {
+					t.Fatalf("the new connection to %s was closed", host)
+				}
+			}
+			expectClosed := func(why string) {
+				t.Helper()
+				select {
+				case <-closed:
+				case <-time.After(3 * time.Second):
+					t.Fatalf("%s: every connection stays open", why)
+				}
+			}
 
-	for range maxIdlePerHost {
-		open("same.example")
-	}
-	open("same.example")
-	expectClosed("too many for one server")
-	for i := range maxIdle - maxIdlePerHost {
-		open(fmt.Sprintf("h%d.example", i))
-	}
-	open("other.example")
-	expectClosed("too many in total")
+			for range maxIdlePerHost {
+				open("same.example")
+			}
+			open("same.example")
+			expectClosed("too many for one server")
+			for i := range maxIdle - maxIdlePerHost {
+				open(fmt.Sprintf("h%d.example", i))
+			}
+			open("other.example")
+			expectClosed("too many in total")
 
-	// A connection in use does not count, and must work until its request ends.
-	target := &url.URL{Scheme: "https", Host: "used.example"}
-	res, err := transport.RoundTrip(t.Context(), &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: "HTTP/2.0"}})
+			dials = 0
+			for range 2 {
+				target := &url.URL{Scheme: "https", Host: "used.example"}
+				r := &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: proto}}
+				r.Header.Set("Host", "used.example")
+				res, err := transport.RoundTrip(t.Context(), r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if body, err := res.ReadBody(10); string(body) != "hi" || err != nil {
+					t.Errorf("got %q, %v", body, err)
+				}
+			}
+			expectClosed("after a request")
+			if dials != 1 || len(closed) > 0 {
+				t.Errorf("%d connections for two requests, %d more were closed", dials, len(closed))
+			}
+			if transport.ready(to("h0.example"), protocols) == "" {
+				t.Error("an older connection was kept instead")
+			}
+		})
+	}
+}
+
+// net/http counts a cancelled request until the server answers a ping. A server
+// that never does must not keep its connection out of the limit.
+func TestIdleLimitCountsCancelled(t *testing.T) {
+	t.Parallel()
+	server := secure(t, true) // only for its certificate
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: server.TLS.Certificates, NextProtos: []string{"h2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body, err := res.ReadBody(10); string(body) != "hi" || err != nil {
-		t.Errorf("got %q, %v", body, err)
+	defer listener.Close()
+	asked, closed := make(chan struct{}), make(chan struct{}, 2*maxIdle)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				io.ReadFull(conn, make([]byte, len("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")))
+				io.WriteString(conn, "\x00\x00\x00\x04\x00\x00\x00\x00\x00") // SETTINGS
+				for {
+					var head [9]byte
+					if _, err := io.ReadFull(conn, head[:]); err != nil {
+						closed <- struct{}{}
+						return
+					}
+					io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(head[:])>>8))
+					if head[3] == 1 { // HEADERS
+						asked <- struct{}{}
+					}
+				}
+			}()
+		}
+	}()
+	transport := &Transport{
+		TLS: &tls.Config{InsecureSkipVerify: true},
+		Dial: func(ctx context.Context, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp", listener.Addr().String())
+		},
 	}
-	expectClosed("after a request")
-	if len(closed) > 0 {
-		t.Errorf("%d more connections were closed", len(closed))
+	defer transport.CloseIdleConnections()
+	for i := range maxIdle + 1 {
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			<-asked
+			cancel()
+		}()
+		target := &url.URL{Scheme: "https", Host: fmt.Sprintf("h%d.example", i)}
+		r := &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: "HTTP/2.0"}}
+		if _, err := transport.RoundTrip(ctx, r); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Error("every connection stays open")
 	}
 }

@@ -19,8 +19,18 @@ import (
 type http2Conn struct {
 	*http.ClientConn
 	server Server
-	idle   bool // counted in Transport.idleHTTP2, which mu guards too
+	route  route
+
+	// Transport.mu guards these.
+	active    int    // requests that are not over
+	idleSince uint64 // the Transport.turn when it became idle, or 0
 }
+
+// unused reports whether nobody needs cc. InFlight alone is not enough: it counts a
+// cancelled request until the server answers a ping. active alone is not either: a
+// request counts there until its response body is closed or its context is done. The
+// caller holds Transport.mu.
+func (cc *http2Conn) unused() bool { return cc.active == 0 || cc.InFlight() == 0 }
 
 func (t *Transport) newHTTP2(to route, conn *serverConn) (*http2Conn, error) {
 	single := &http.Transport{
@@ -38,7 +48,7 @@ func (t *Transport) newHTTP2(to route, conn *serverConn) (*http2Conn, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &http2Conn{ClientConn: cc, server: conn.server}, nil
+	return &http2Conn{ClientConn: cc, server: conn.server, route: to}, nil
 }
 
 // closeAfterUse closes cc once its reserved request is done.
@@ -50,68 +60,79 @@ func closeAfterUse(cc *http2Conn) {
 	})
 }
 
-// addHTTP2 makes cc available for all requests until it ends, or is idle while
-// there are enough others.
-func (t *Transport) addHTTP2(to route, cc *http2Conn) {
+// addHTTP2 makes cc available for all requests until it ends, or has been idle for
+// longest while there are too many.
+func (t *Transport) addHTTP2(cc *http2Conn) {
 	t.mu.Lock()
 	if t.http2 == nil {
 		t.http2 = make(map[route][]*http2Conn)
 	}
-	t.http2[to] = append(t.http2[to], cc)
+	t.http2[cc.route] = append(t.http2[cc.route], cc)
 	t.mu.Unlock()
 	// In a goroutine, because cc also calls this while t.mu is held.
-	cc.SetStateHook(func(*http.ClientConn) { go t.checkHTTP2(to, cc) })
-	t.checkHTTP2(to, cc)
+	cc.SetStateHook(func(*http.ClientConn) { go t.checkHTTP2(cc) })
+	t.checkHTTP2(cc)
 }
 
-// checkHTTP2 runs when cc may have become idle or ended, and closes it if it
-// should not be kept.
-func (t *Transport) checkHTTP2(to route, cc *http2Conn) {
+// checkHTTP2 runs when cc may have become idle or ended. It closes cc if it has
+// ended, or the longest idle connection if there are too many now.
+func (t *Transport) checkHTTP2(cc *http2Conn) {
 	t.mu.Lock()
-	remove := slices.Contains(t.http2[to], cc) && !t.keepsHTTP2(to, cc)
-	if remove {
-		t.removeHTTP2(to, cc)
+	var remove *http2Conn
+	switch {
+	case !slices.Contains(t.http2[cc.route], cc):
+	case cc.Err() != nil:
+		remove = cc
+	case cc.idleSince == 0 && cc.unused():
+		t.turn++
+		cc.idleSince = t.turn
+		remove = t.excessHTTP2(cc.route)
+	}
+	if remove != nil {
+		t.removeHTTP2(remove)
 	}
 	t.mu.Unlock()
-	if remove {
-		cc.Close()
+	if remove != nil {
+		remove.Close()
 	}
 }
 
-// keepsHTTP2 reports whether cc can stay, with the same limits as put. The caller
-// holds t.mu.
-func (t *Transport) keepsHTTP2(to route, cc *http2Conn) bool {
-	switch {
-	case cc.Err() != nil:
-		return false
-	case cc.idle || cc.InFlight() > 0:
-		return true
-	}
-	same := 0
-	for _, other := range t.http2[to] {
-		if other.idle {
-			same++
+// excessHTTP2 returns the connection to close now that another one to the server
+// became idle, or nil. The limits are those of put. The caller holds t.mu.
+func (t *Transport) excessHTTP2(to route) *http2Conn {
+	var oldest *http2Conn
+	idle := 0
+	count := func(list []*http2Conn) {
+		for _, cc := range list {
+			if cc.idleSince == 0 {
+				continue
+			}
+			idle++
+			if oldest == nil || cc.idleSince < oldest.idleSince {
+				oldest = cc
+			}
 		}
 	}
-	if t.idleHTTP2 >= maxIdle || same >= maxIdlePerHost {
-		return false
+	if count(t.http2[to]); idle > maxIdlePerHost {
+		return oldest
 	}
-	cc.idle = true
-	t.idleHTTP2++
-	return true
+	oldest, idle = nil, 0
+	for _, list := range t.http2 {
+		count(list)
+	}
+	if idle > maxIdle {
+		return oldest
+	}
+	return nil
 }
 
 // removeHTTP2 forgets cc. The caller holds t.mu.
-func (t *Transport) removeHTTP2(to route, cc *http2Conn) {
-	if cc.idle {
-		cc.idle = false
-		t.idleHTTP2--
-	}
-	list := slices.DeleteFunc(t.http2[to], func(other *http2Conn) bool { return other == cc })
+func (t *Transport) removeHTTP2(cc *http2Conn) {
+	list := slices.DeleteFunc(t.http2[cc.route], func(other *http2Conn) bool { return other == cc })
 	if len(list) == 0 {
-		delete(t.http2, to)
+		delete(t.http2, cc.route)
 	} else {
-		t.http2[to] = list
+		t.http2[cc.route] = list
 	}
 }
 
@@ -122,18 +143,30 @@ func (t *Transport) reserveHTTP2(to route) *http2Conn {
 	defer t.mu.Unlock()
 	for _, cc := range t.http2[to] {
 		if cc.Reserve() == nil {
-			if cc.idle {
-				cc.idle = false
-				t.idleHTTP2--
-			}
+			cc.active++
+			cc.idleSince = 0
 			return cc
 		}
 	}
 	return nil
 }
 
+// releaseHTTP2 runs once for each request that active counts.
+func (t *Transport) releaseHTTP2(cc *http2Conn) {
+	t.mu.Lock()
+	cc.active--
+	over := cc.active == 0 && !slices.Contains(t.http2[cc.route], cc) // nobody can use it again
+	t.mu.Unlock()
+	if over {
+		cc.Close()
+		return
+	}
+	t.checkHTTP2(cc)
+}
+
 // sendHTTP2 sends r on a connection that has reserved room for it.
-func sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Request) (*message.Response, error) {
+func (t *Transport) sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Request) (*message.Response, error) {
+	release := sync.OnceFunc(func() { t.releaseHTTP2(cc) })
 	req := &http.Request{
 		Method: r.Method,
 		URL:    r.URL,
@@ -162,9 +195,30 @@ func sendHTTP2(ctx context.Context, cc *http2Conn, r *message.Request) (*message
 		if req.Body != nil {
 			req.Body.Close() // net/http does not do it if it finds the request invalid
 		}
+		release()
 		return nil, err
 	}
-	return fromHTTPResponse(res), nil
+	stop := context.AfterFunc(ctx, release)
+	response := fromHTTPResponse(res)
+	switch {
+	case response.Body != nil:
+		response.Body = &releasedBody{response.Body, func() { stop(); release() }}
+	case r.Body == nil: // otherwise the upload may go on
+		stop()
+		release()
+	}
+	return response, nil
+}
+
+// releasedBody calls release when it is closed.
+type releasedBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b *releasedBody) Close() error {
+	defer b.release()
+	return b.ReadCloser.Close()
 }
 
 // refusedUnseen reports whether the server has promised that it did not process a
