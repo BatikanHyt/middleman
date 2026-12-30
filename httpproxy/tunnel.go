@@ -2,16 +2,18 @@ package httpproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/batikanhyt/middleman/internal/ascii"
 	"github.com/batikanhyt/middleman/message"
 )
 
@@ -27,19 +29,35 @@ const (
 	// means Intercept if there is a Config.CA, and PassThrough otherwise.
 	Default Action = iota
 	// Intercept looks inside. TLS is decrypted with a certificate from Config.CA,
-	// and requests run through the hooks. Anything but HTTP is passed through.
+	// and requests run through the hooks. Anything else is passed through, and only
+	// OnTunnelData sees it: other protocols, HTTP/2 without TLS, and clients that
+	// do not send a whole request line within a second. In some protocols the server
+	// speaks first, so the proxy cannot wait for longer. That suits clients that
+	// cooperate, but one that wants to avoid the hooks can. If hooks must see
+	// everything, use InterceptOrReject.
 	Intercept
 	// PassThrough connects the client to the server without looking inside.
 	PassThrough
 	// Reject answers the client with 403. The server is not contacted.
 	Reject
+	// InterceptOrReject is like Intercept, but closes the tunnel instead of passing
+	// anything through. TLS then needs a Config.CA. The client may take
+	// Config.HeadTimeout to begin. Protocols other than HTTP do not work.
+	InterceptOrReject
 )
 
 // Tunnel is a connection that a client opened through the proxy with the HTTP
 // method CONNECT.
+//
+// The server name that the client asks for in TLS is not known here, and can differ
+// from Host. Hooks cannot see it. When a tunnel is intercepted, the server gets that
+// name before OnRequest runs, or with Config.LazyConnect together with the first
+// request.
 type Tunnel struct {
 	Conn *Conn
-	Host string // the target with its port, such as "example.com:443"
+	// Host is the target with its port, such as "example.com:443". It is spelled as
+	// the client sent it: ignore case and a dot before the port when you compare it.
+	Host string
 	User string // from proxy authentication, or empty
 }
 
@@ -69,10 +87,14 @@ func (c *client) handleConnect(req *message.Request, user string) {
 			server.Close()
 			return
 		}
-		c.passThrough(t, server)
+		c.passThrough(t, c.reader.Rest(), server)
+	case InterceptOrReject:
+		if c.acceptTunnel() == nil {
+			c.intercept(t, true)
+		}
 	default:
 		if c.acceptTunnel() == nil {
-			c.intercept(t)
+			c.intercept(t, false)
 		}
 	}
 }
@@ -105,13 +127,26 @@ func (c *client) acceptTunnel() error {
 	return err
 }
 
-// intercept finds out what the client speaks inside the tunnel.
-func (c *client) intercept(t *Tunnel) {
+// intercept finds out what the client speaks inside the tunnel. If strict, it
+// passes nothing through.
+func (c *client) intercept(t *Tunnel, strict bool) {
 	inside := c.reader.Rest()
-	c.stream.SetReadDeadline(time.Now().Add(sniffTimeout))
-	first, _ := inside.Peek(1)
+	wait := sniffTimeout
+	if strict {
+		wait = c.proxy.config.HeadTimeout
+	}
+	c.stream.SetReadDeadline(deadline(wait))
+	first, err := inside.Peek(1)
 	isTLS := len(first) == 1 && first[0] == 0x16
-	isHTTP := !isTLS && startsWithRequest(inside)
+	isHTTP := false
+	if !isTLS && err == nil {
+		var start []byte
+		start, isHTTP = readStart(inside, limit(c.proxy.config.MaxHeadBytes, defaultMaxHead))
+		more, _ := inside.Peek(inside.Buffered()) // hooks should not see it in pieces
+		start = append(start, more...)
+		inside.Discard(len(more))
+		inside = bufio.NewReader(io.MultiReader(bytes.NewReader(start), inside))
+	}
 	c.stream.SetReadDeadline(time.Time{})
 
 	switch {
@@ -120,33 +155,56 @@ func (c *client) intercept(t *Tunnel) {
 	case isHTTP:
 		o := &origin{scheme: "http", host: withoutPort(t.Host, "80"), user: t.User}
 		c.proxy.clientOn(c.Conn, c.stream, inside, o).serveHTTP1()
+	case strict:
+		if err != io.EOF { // otherwise the client has left without using the tunnel
+			c.proxy.tunnelFailed(t, errNotIntercepted)
+		}
 	default:
 		server, err := c.proxy.transport.dialTCP(c.proxy.ctx, t.Host)
 		if err != nil {
 			c.proxy.tunnelFailed(t, err)
 			return
 		}
-		c.passThrough(t, server)
+		c.passThrough(t, inside, server)
 	}
 }
 
-var httpLine = regexp.MustCompile(`^[A-Z]+ [^ ]+ HTTP/1\.[01]\r?\n`)
+var errNotIntercepted = errors.New("httpproxy: tunnel closed, because it has neither HTTP nor TLS that can be intercepted")
 
-// startsWithRequest waits for the first line and checks whether it is HTTP.
-func startsWithRequest(r *bufio.Reader) bool {
-	for n := 1; ; n = r.Buffered() + 1 {
-		_, err := r.Peek(n)
-		text, _ := r.Peek(r.Buffered())
-		if len(text) == 0 || text[0] < 'A' || text[0] > 'Z' {
-			return false
+// readStart reads until it is clear whether r starts with an HTTP request, and
+// returns what it has read. What the parser would refuse as malformed counts as
+// HTTP too, because a server may accept it. No limit is a maxBytes of zero.
+func readStart(r *bufio.Reader, maxBytes int) (start []byte, isHTTP bool) {
+	line := 0 // where the first line starts that is not empty
+	inMethod := true
+	for maxBytes == 0 || len(start) < maxBytes {
+		b, err := r.ReadByte()
+		if err != nil { // the client is silent or has left
+			return start, false
 		}
-		if slices.Contains(text, '\n') {
-			return httpLine.Match(text)
-		}
-		if err != nil { // the client is silent, or the line fills the buffer
-			return false
+		start = append(start, b)
+		switch {
+		case (b == '\r' || b == '\n') && line == len(start)-1:
+			line++
+		case b == '\n':
+			return start, isRequestLine(string(start[line:]))
+		case b == ' ' || b == '\t':
+			inMethod = false
+		case inMethod && (b < ' ' || b == 0x7f): // binary, so a line may never end
+			return start, false
 		}
 	}
+	// Too long for the parser too, which then refuses it.
+	method, _, _ := strings.Cut(string(start[line:]), " ")
+	return start, method == "" || ascii.IsToken(method)
+}
+
+func isRequestLine(line string) bool {
+	if strings.TrimRight(line, "\r\n") == "PRI * HTTP/2.0" {
+		return false // the parser takes it for a request, but HTTP/2 follows
+	}
+	_, err := message.ParseRequest(line)
+	return err == nil
 }
 
 func (c *client) interceptTLS(t *Tunnel, inside *bufio.Reader) {
@@ -229,7 +287,7 @@ func withoutPort(host, usual string) string {
 }
 
 // passThrough copies bytes both ways until both sides have finished.
-func (c *client) passThrough(t *Tunnel, conn net.Conn) {
+func (c *client) passThrough(t *Tunnel, inside io.Reader, conn net.Conn) {
 	defer conn.Close()
 	if !c.proxy.setIdle(c.Conn, true) { // a shutdown does not wait for tunnels
 		return
@@ -250,7 +308,7 @@ func (c *client) passThrough(t *Tunnel, conn net.Conn) {
 	}
 	both(
 		func() error {
-			return c.proxy.catch(func() error { return pipe(conn, c.reader.Rest(), hook(true)) })
+			return c.proxy.catch(func() error { return pipe(conn, inside, hook(true)) })
 		},
 		func() error {
 			return c.proxy.catch(func() error { return pipe(c.stream, conn, hook(false)) })
