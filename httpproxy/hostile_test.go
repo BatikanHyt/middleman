@@ -178,6 +178,7 @@ func TestSlowUpload(t *testing.T) {
 		server := secure(t, http2)
 		authority := newCA(t)
 		p := New(Config{CA: authority, Transport: trusting(server), StallTimeout: 300 * time.Millisecond})
+		p.OnError(func(_ *Exchange, err error) { t.Log(err) })
 		_, client := start(t, p)
 		trust(client, authority.Certificate(), http2)
 		body, upload := io.Pipe()
