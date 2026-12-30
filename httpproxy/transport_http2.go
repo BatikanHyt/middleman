@@ -19,6 +19,7 @@ import (
 type http2Conn struct {
 	*http.ClientConn
 	server Server
+	idle   bool // counted in Transport.idleHTTP2, which mu guards too
 }
 
 func (t *Transport) newHTTP2(to route, conn *serverConn) (*http2Conn, error) {
@@ -37,7 +38,7 @@ func (t *Transport) newHTTP2(to route, conn *serverConn) (*http2Conn, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &http2Conn{cc, conn.server}, nil
+	return &http2Conn{ClientConn: cc, server: conn.server}, nil
 }
 
 // closeAfterUse closes cc once its reserved request is done.
@@ -49,28 +50,63 @@ func closeAfterUse(cc *http2Conn) {
 	})
 }
 
-// addHTTP2 makes cc available for all requests until it ends.
+// addHTTP2 makes cc available for all requests until it ends, or is idle while
+// there are enough others.
 func (t *Transport) addHTTP2(to route, cc *http2Conn) {
-	t.keepHTTP2(to, cc)
-	cc.SetStateHook(func(*http.ClientConn) {
-		if cc.Err() != nil {
-			t.dropHTTP2(to, cc)
-		}
-	})
-}
-
-func (t *Transport) keepHTTP2(to route, cc *http2Conn) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.http2 == nil {
 		t.http2 = make(map[route][]*http2Conn)
 	}
 	t.http2[to] = append(t.http2[to], cc)
+	t.mu.Unlock()
+	// In a goroutine, because cc also calls this while t.mu is held.
+	cc.SetStateHook(func(*http.ClientConn) { go t.checkHTTP2(to, cc) })
+	t.checkHTTP2(to, cc)
 }
 
-func (t *Transport) dropHTTP2(to route, cc *http2Conn) {
+// checkHTTP2 runs when cc may have become idle or ended, and closes it if it
+// should not be kept.
+func (t *Transport) checkHTTP2(to route, cc *http2Conn) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	remove := slices.Contains(t.http2[to], cc) && !t.keepsHTTP2(to, cc)
+	if remove {
+		t.removeHTTP2(to, cc)
+	}
+	t.mu.Unlock()
+	if remove {
+		cc.Close()
+	}
+}
+
+// keepsHTTP2 reports whether cc can stay, with the same limits as put. The caller
+// holds t.mu.
+func (t *Transport) keepsHTTP2(to route, cc *http2Conn) bool {
+	switch {
+	case cc.Err() != nil:
+		return false
+	case cc.idle || cc.InFlight() > 0:
+		return true
+	}
+	same := 0
+	for _, other := range t.http2[to] {
+		if other.idle {
+			same++
+		}
+	}
+	if t.idleHTTP2 >= maxIdle || same >= maxIdlePerHost {
+		return false
+	}
+	cc.idle = true
+	t.idleHTTP2++
+	return true
+}
+
+// removeHTTP2 forgets cc. The caller holds t.mu.
+func (t *Transport) removeHTTP2(to route, cc *http2Conn) {
+	if cc.idle {
+		cc.idle = false
+		t.idleHTTP2--
+	}
 	list := slices.DeleteFunc(t.http2[to], func(other *http2Conn) bool { return other == cc })
 	if len(list) == 0 {
 		delete(t.http2, to)
@@ -79,13 +115,17 @@ func (t *Transport) dropHTTP2(to route, cc *http2Conn) {
 	}
 }
 
-// reserveHTTP2 returns a connection with room for another request, or nil.
+// reserveHTTP2 returns a connection with room for another request, or nil. It
+// holds t.mu, so that nobody closes the connection as idle in between.
 func (t *Transport) reserveHTTP2(to route) *http2Conn {
 	t.mu.Lock()
-	list := slices.Clone(t.http2[to])
-	t.mu.Unlock()
-	for _, cc := range list {
+	defer t.mu.Unlock()
+	for _, cc := range t.http2[to] {
 		if cc.Reserve() == nil {
+			if cc.idle {
+				cc.idle = false
+				t.idleHTTP2--
+			}
 			return cc
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -605,5 +606,70 @@ func refuseSecond(conn net.Conn, refusal string) {
 		}
 		io.WriteString(conn, "\x00\x00\x01\x01\x04"+string(stream)+"\x88") // HEADERS with status 200
 		conn.Write(append([]byte{0, 0, byte(len(payload)), 0, 1}, append(stream, payload...)...))
+	}
+}
+
+// Each idle connection holds a file and memory, and a client can cause one for
+// every name it asks for.
+func TestHTTP2IdleLimit(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "hi")
+	}))
+	server.EnableHTTP2 = true
+	closed := make(chan struct{}, 2*maxIdle)
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- struct{}{}
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+	transport := &Transport{
+		TLS: &tls.Config{InsecureSkipVerify: true},
+		Dial: func(ctx context.Context, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		},
+	}
+	defer transport.CloseIdleConnections()
+	open := func(host string) {
+		t.Helper()
+		to := route{"https", host + ":443", host}
+		if protocol, err := transport.connect(t.Context(), to, []string{"h2"}); protocol != "h2" || err != nil {
+			t.Fatalf("got %q, %v", protocol, err)
+		}
+	}
+	expectClosed := func(why string) {
+		t.Helper()
+		select {
+		case <-closed:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: every connection stays open", why)
+		}
+	}
+
+	for range maxIdlePerHost {
+		open("same.example")
+	}
+	open("same.example")
+	expectClosed("too many for one server")
+	for i := range maxIdle - maxIdlePerHost {
+		open(fmt.Sprintf("h%d.example", i))
+	}
+	open("other.example")
+	expectClosed("too many in total")
+
+	// A connection in use does not count, and must work until its request ends.
+	target := &url.URL{Scheme: "https", Host: "used.example"}
+	res, err := transport.RoundTrip(t.Context(), &message.Request{Method: "GET", URL: target, Message: message.Message{Proto: "HTTP/2.0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := res.ReadBody(10); string(body) != "hi" || err != nil {
+		t.Errorf("got %q, %v", body, err)
+	}
+	expectClosed("after a request")
+	if len(closed) > 0 {
+		t.Errorf("%d more connections were closed", len(closed))
 	}
 }

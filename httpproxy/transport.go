@@ -50,7 +50,8 @@ type RoundTripper interface {
 }
 
 // Transport is the default RoundTripper. It keeps idle connections for later
-// requests. HTTP/1 requests are sent with HTTP/1. HTTP/2 requests are sent with
+// requests: up to 32 for one server and 256 in total, counted separately for
+// HTTP/1 and HTTP/2. HTTP/1 requests are sent with HTTP/1. HTTP/2 requests are sent with
 // HTTP/2 if the server supports it.
 //
 // It sends a request again if a reused connection turns out to be closed and the
@@ -91,6 +92,8 @@ type Transport struct {
 	idle  map[route][]*upstream // most recently used last
 	count int
 	http2 map[route][]*http2Conn // also those in use
+	// idleHTTP2 is how many of http2 have idle set.
+	idleHTTP2 int
 }
 
 // route is what a connection must have in common with a request to carry it.
