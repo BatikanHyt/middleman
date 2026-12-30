@@ -76,6 +76,19 @@ func TestLeafVerifies(t *testing.T) {
 	}
 }
 
+// A client chooses the name, so a long one must not fill the memory.
+func TestLeafNameLimit(t *testing.T) {
+	a := newAuthority(t)
+	longest := strings.Repeat("a.", 126) + "a"
+	leaf(t, a, longest+".") // the final dot does not count
+	if _, err := a.Leaf(longest + "b"); err == nil {
+		t.Errorf("a name of %d characters got a certificate", len(longest)+1)
+	}
+	if n := a.recent.Len(); n != 1 {
+		t.Errorf("%d names are cached, want 1", n)
+	}
+}
+
 func TestLeafCached(t *testing.T) {
 	a := newAuthority(t)
 	first := leaf(t, a, "example.com")

@@ -17,7 +17,8 @@ const (
 	leafLifetime = 397 * 24 * time.Hour // the most that browsers accept
 	renewBefore  = 24 * time.Hour
 	cacheSize    = 1024
-	maxCN        = 64 // the X.509 limit on a common name
+	maxCN        = 64  // the X.509 limit on a common name
+	maxHost      = 253 // the DNS limit on a name; clients choose it, and the cache keeps it
 )
 
 type entry struct {
@@ -26,12 +27,15 @@ type entry struct {
 }
 
 // Leaf returns a server certificate for host, which is a DNS name or an IP
-// address. Certificates are cached and shared, so the caller must not modify
+// address. A name of more than 253 characters is an error. Certificates are cached and shared, so the caller must not modify
 // them.
 func (a *Authority) Leaf(host string) (*tls.Certificate, error) {
 	host = normalize(host)
 	if host == "" {
 		return nil, errors.New("ca: empty host")
+	}
+	if len(host) > maxHost {
+		return nil, fmt.Errorf("ca: host has %d characters, more than %d", len(host), maxHost)
 	}
 
 	// Held while issuing too, so that a host is only issued once.
