@@ -290,6 +290,148 @@ func TestRoundTripper(t *testing.T) {
 	}
 }
 
+// tunnelPipe opens a tunnel over a net.Pipe in a synctest bubble, with action for
+// it. Its request hook answers with 200, and onError gets failures of the tunnel.
+// Its server sends what it receives to the returned channel, once.
+func tunnelPipe(t *testing.T, config Config, action Action, onError func(*Tunnel, error)) (client net.Conn, r *bufio.Reader, atServer chan string) {
+	atServer = make(chan string, 1)
+	config.CA, config.Logger = newCA(t), quiet().Logger
+	config.Transport = &Transport{Dial: func(context.Context, string) (net.Conn, error) {
+		near, far := net.Pipe()
+		go func() {
+			defer far.Close()
+			buf := make([]byte, 64<<10)
+			n, _ := far.Read(buf)
+			atServer <- string(buf[:n])
+		}()
+		return near, nil
+	}}
+	p := New(config)
+	p.OnTunnel(func(*Tunnel) Action { return action })
+	p.OnTunnelError(onError)
+	p.OnRequest(func(ex *Exchange) error {
+		ex.Response = message.NewResponse(200, "")
+		return nil
+	})
+	client, proxy := net.Pipe()
+	go newClient(p, proxy).serve()
+	io.WriteString(client, "CONNECT h:80 HTTP/1.1\r\nHost: h:80\r\n\r\n")
+	r = bufio.NewReader(client)
+	if res, err := http.ReadResponse(r, &http.Request{Method: "CONNECT"}); err != nil || res.StatusCode != 200 {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+	return client, r, atServer
+}
+
+// statusOf returns the status of the next response, or 0 if the connection ends.
+func statusOf(r *bufio.Reader) int {
+	res, err := http.ReadResponse(r, nil)
+	if err != nil {
+		return 0
+	}
+	return res.StatusCode
+}
+
+// What the parser takes for a request must reach the hooks or be refused. A server
+// may understand it too.
+func TestRequestInTunnelIsRecognised(t *testing.T) {
+	const host = "Host: h\r\n\r\n"
+	long := strings.Repeat("a", 5000)
+	for name, tt := range map[string]struct {
+		request string
+		status  int
+	}{
+		"empty line before":  {"\r\nGET / HTTP/1.1\r\n" + host, 200},
+		"many empty lines":   {"\r\n\r\n\nGET / HTTP/1.1\r\n" + host, 400},
+		"long line":          {"GET /" + long + " HTTP/1.1\r\n" + host, 200},
+		"long method":        {long + " / HTTP/1.1\r\n" + host, 200},
+		"line over the head": {"GET /" + long + long + " HTTP/1.1\r\n" + host, 431},
+		"other method":       {"M-SEARCH / HTTP/1.1\r\n" + host, 200},
+		"small letters":      {"get / HTTP/1.1\r\n" + host, 200},
+		"two spaces":         {"GET  / HTTP/1.1\r\n" + host, 400},
+		"control character":  {"GET /\x01 HTTP/1.1\r\n" + host, 400},
+		"other version":      {"GET / HTTP/1.2\r\n" + host, 400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client, r, atServer := tunnelPipe(t, Config{MaxHeadBytes: 8 << 10}, Default, func(_ *Tunnel, err error) { t.Error(err) })
+				defer client.Close()
+				go io.WriteString(client, tt.request)
+				if status := statusOf(r); status != tt.status || len(atServer) > 0 {
+					t.Errorf("status %d, want %d; %d messages at the server", status, tt.status, len(atServer))
+				}
+			})
+		})
+	}
+}
+
+// Other protocols must arrive whole, although the proxy has read their start, and
+// at once if they are binary. Some of them wait for an answer.
+func TestOtherProtocolPassesWhole(t *testing.T) {
+	for name, tt := range map[string]struct {
+		sent string
+		wait time.Duration
+	}{
+		"text":               {"hello server\r\n", 0},
+		"text without end":   {"hello", sniffTimeout},
+		"binary":             {"abc\x00", 0},
+		"HTTP/2":             {"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 0},
+		"long binary":        {strings.Repeat("é", 4000) + "\x00", 0},
+		"empty line, binary": {"\r\n\r\n\x00\r\nQUIT\n", 0}, // the PROXY protocol
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client, _, atServer := tunnelPipe(t, Config{}, Default, func(_ *Tunnel, err error) { t.Error(err) })
+				defer client.Close()
+				started := time.Now()
+				go io.WriteString(client, tt.sent)
+				if got := <-atServer; !strings.HasPrefix(tt.sent, got) || got == "" || len(got) < min(len(tt.sent), 4096) {
+					t.Errorf("the server got %d bytes, %.20q", len(got), got)
+				}
+				if took := time.Since(started); took != tt.wait {
+					t.Errorf("took %v, want %v", took, tt.wait)
+				}
+			})
+		})
+	}
+}
+
+// With InterceptOrReject, no byte may reach the server unseen, and a slow client
+// is no way around that.
+func TestInterceptOrReject(t *testing.T) {
+	for name, tt := range map[string]struct {
+		sent    string
+		pause   time.Duration
+		status  int // or 0 if the tunnel must end
+		reports int
+	}{
+		"slow request":   {"GET / HTTP/1.1\r\nHost: h\r\n\r\n", 5 * time.Second, 200, 0},
+		"other protocol": {"hello server\r\n", 0, 0, 1},
+		"HTTP/2":         {"PRI * HTTP/2.0\r\n\r\n", 0, 0, 1},
+		"silent":         {"", 0, 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reports := 0
+				client, r, atServer := tunnelPipe(t, Config{}, InterceptOrReject, func(*Tunnel, error) { reports++ })
+				defer client.Close()
+				if tt.sent != "" {
+					go func() {
+						time.Sleep(tt.pause) // in a bubble, this takes no time
+						io.WriteString(client, tt.sent)
+					}()
+				}
+				status := statusOf(r)
+				client.Close()
+				synctest.Wait()
+				if status != tt.status || reports != tt.reports || len(atServer) > 0 {
+					t.Errorf("status %d, %d reports, %d messages at the server", status, reports, len(atServer))
+				}
+			})
+		})
+	}
+}
+
 // Hooks must also see HTTP without TLS in a tunnel, as some clients send it.
 func TestHTTPInTunnel(t *testing.T) {
 	server, _, _ := echo(t)
