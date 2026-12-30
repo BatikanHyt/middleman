@@ -20,3 +20,20 @@ The first release will contain:
   security testing
 - limits for the size of heads and WebSocket messages and for slow clients and
   servers, which you can change or turn off
+
+Changes since the first commits, for those who already use the library:
+
+- `InterceptOrReject` is a new answer for `OnTunnel`. It closes a tunnel that cannot be
+  intercepted, where `Intercept` passes it through.
+- `Intercept` now recognises every request that the parser can read, also after an empty
+  line, with a long first line or with an unusual method. Malformed ones get status
+  400 and no longer pass unseen. A client that sends text without a line end now waits
+  up to a second for the server.
+- Only WebSocket upgrades reach a server: a request with several `Upgrade` values
+  loses them all. A 101 response is refused with 502 unless its `Upgrade` header is
+  the protocol that was asked for.
+- A `Connection` header from a client can no longer make the next proxy drop the
+  `X-Forwarded-*` headers of a reverse proxy.
+- `Transport` keeps at most 256 idle HTTP/2 connections, and 32 for one server.
+- `ca.Authority` refuses names of more than 253 characters.
+- `Expect: 100-continue` also works in a list.

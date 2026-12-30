@@ -14,7 +14,8 @@ type Request struct {
 	Message
 	Method string
 	// URL decides where the request goes. The Host header is only data that is
-	// sent. For CONNECT, only URL.Host is set.
+	// sent. For CONNECT, only URL.Host is set. The host is spelled as the client
+	// sent it: ignore case and a final dot when you compare it.
 	URL *url.URL
 
 	wire requestLine

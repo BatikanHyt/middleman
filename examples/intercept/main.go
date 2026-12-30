@@ -25,14 +25,16 @@ func main() {
 
 	// Leave these hosts alone.
 	p.OnTunnel(func(t *httpproxy.Tunnel) httpproxy.Action {
-		if strings.HasSuffix(t.Host, ".bank.example:443") {
+		if strings.HasSuffix(strings.ToLower(t.Host), ".bank.example:443") {
 			return httpproxy.PassThrough
 		}
 		return httpproxy.Default
 	})
 	// Answer without contacting the server, or change the request.
 	p.OnRequest(func(ex *httpproxy.Exchange) error {
-		if ex.Request.URL.Hostname() == "ads.example" {
+		// Clients may write ADS.example or ads.example. for the same host.
+		host := strings.TrimSuffix(ex.Request.URL.Hostname(), ".")
+		if strings.EqualFold(host, "ads.example") {
 			ex.Response = message.NewResponse(403, "blocked\n")
 		}
 		if ex.Request.Header.Has("Accept-Encoding") {

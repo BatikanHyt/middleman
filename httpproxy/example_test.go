@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/batikanhyt/middleman/httpproxy"
 	"github.com/batikanhyt/middleman/message"
@@ -18,7 +19,9 @@ func Example() {
 	p := httpproxy.New(httpproxy.Config{})
 	defer p.Close()
 	p.OnRequest(func(ex *httpproxy.Exchange) error {
-		if ex.Request.URL.Hostname() == "ads.example" {
+		// Clients may write ADS.example or ads.example. for the same host.
+		host := strings.TrimSuffix(ex.Request.URL.Hostname(), ".")
+		if strings.EqualFold(host, "ads.example") {
 			ex.Response = message.NewResponse(403, "blocked")
 		}
 		return nil
@@ -33,7 +36,7 @@ func Example() {
 	// Clients use the proxy by its address, as a browser would.
 	address := &url.URL{Scheme: "http", Host: listener.Addr().String()}
 	client := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(address)}}
-	res, err := client.Get("http://ads.example/banner")
+	res, err := client.Get("http://ADS.example./banner")
 	if err != nil {
 		log.Fatal(err)
 	}
